@@ -1,0 +1,12 @@
+.DS_Store
+configstore/
+github-copilot/
+iterm2/
+
+# Tmux
+tmux/plugins/
+
+# Lazygit
+lazygit/state.yml
+nvim/lazy-lock.json
+nvim/lazyvim.json
