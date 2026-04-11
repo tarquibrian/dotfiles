@@ -1,0 +1,13 @@
+{
+  "$schema": "https://opencode.ai/theme.json",
+  "theme": {
+    "primary": "#7FBBB3",
+    "secondary": "#A7C080",
+    "accent": "#83C092",
+    "text": "#D3C6AA",
+    "textMuted": "#859289",
+    "background": "none",
+    "backgroundPanel": "none",
+    "backgroundElement": "none"
+  }
+}
