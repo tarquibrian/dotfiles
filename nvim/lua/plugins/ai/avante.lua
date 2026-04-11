@@ -1,5 +1,6 @@
 return {
   "yetone/avante.nvim",
+  enabled = false,
   build = vim.fn.has("win32") ~= 0 and "powershell -ExecutionPolicy Bypass -File Build.ps1 -BuildFromSource false"
     or "make",
   event = "VeryLazy",
@@ -21,7 +22,7 @@ return {
         height = 10, -- Height of the input window in vertical layout
       },
       ask = {
-        floating = true, -- Open the 'AvanteAsk' prompt in a floating window
+        floating = false, -- Open the 'AvanteAsk' prompt in a floating window
         start_insert = false, -- Start insert mode when opening the ask window
         border = "rounded",
         ---@type "ours" | "theirs"
@@ -30,6 +31,39 @@ return {
     },
     provider = "openrouter",
     providers = {
+      ["MiniMax M2"] = {
+        __inherited_from = "openai",
+        endpoint = "https://openrouter.ai/api/v1",
+        model = "minimax/minimax-m2.5",
+        api_key_name = "OPENROUTER_API_KEY",
+        timeout = 30000,
+        extra_request_body = {
+          temperature = 0.75,
+          max_tokens = 32768,
+        },
+      },
+      ["ZAI"] = {
+        __inherited_from = "openai",
+        endpoint = "https://api.z.ai/api/coding/pass/v4",
+        model = "glm-4.6",
+        api_key_name = "ZAI_API_KEY",
+        -- timeout = 20000,
+        -- extra_request_body = {
+        --   temperature = 0.75,
+        --   max_tokens = 32768,
+        -- },
+      },
+      ["MiniMax: M2"] = {
+        __inherited_from = "openai",
+        endpoint = "https://api.minimax.io/anthropic/v1",
+        model = "MiniMax-M2",
+        api_key_name = "MINIMAX_API_KEY",
+        timeout = 20000,
+        -- extra_request_body = {
+        --   temperature = 0.75,
+        --   max_tokens = 32768,
+        -- },
+      },
       ["openrouter"] = {
         __inherited_from = "openai",
         endpoint = "https://openrouter.ai/api/v1",
@@ -41,6 +75,17 @@ return {
           max_tokens = 32768,
         },
       },
+      -- ["MiniMax M2"] = {
+      --   __inherited_from = "openai",
+      --   endpoint = "https://openrouter.ai/api/v1",
+      --   model = "minimax/minimax-m2:free",
+      --   api_key_name = "OPENROUTER_API_KEY",
+      --   -- timeout = 30000,
+      --   -- extra_request_body = {
+      --   --   temperature = 0.75,
+      --   --   max_tokens = 32768,
+      --   -- },
+      -- },
       ["OpenAI: GPT-5"] = {
         __inherited_from = "openai",
         endpoint = "https://openrouter.ai/api/v1",

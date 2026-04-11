@@ -10,6 +10,11 @@ return {
         "stylua",
         "shfmt",
         "prettier",
+        "tailwindcss-language-server",
+        "swiftformat",
+        "swiftlint",
+        "codelldb",
+        "xcode-build-server",
       },
     },
     ---@param opts MasonSettings | {ensure_installed: string[]}
@@ -28,9 +33,13 @@ return {
 
       mr.refresh(function()
         for _, tool in ipairs(opts.ensure_installed) do
-          local p = mr.get_package(tool)
-          if not p:is_installed() then
-            p:install()
+          if mr.has_package(tool) then
+            local p = mr.get_package(tool)
+            if not p:is_installed() then
+              p:install()
+            end
+          else
+            vim.notify("Mason package not found: " .. tool, vim.log.levels.WARN, { title = "mason.nvim" })
           end
         end
       end)

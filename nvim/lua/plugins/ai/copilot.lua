@@ -1,19 +1,10 @@
 return {
   {
-    "CopilotC-Nvim/CopilotChat.nvim",
-    dependencies = {
-      { "nvim-lua/plenary.nvim", branch = "master" },
-    },
-    build = "make tiktoken",
-  },
-  {
     "zbirenbaum/copilot.lua",
     enabled = false,
-    cmd = "Copilot",
-    event = "InsertEnter",
     opts = {
       suggestion = {
-        enable = false,
+        enable = true,
         auto_trigger = true,
         keymap = {
           accept = "<C-l>",

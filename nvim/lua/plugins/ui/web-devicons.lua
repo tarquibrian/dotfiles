@@ -12,7 +12,7 @@ return {
     color_icons = true,
     default = true,
     strict = true,
-    variant = "light|dark",
+    variant = "dark",
     blend = 0,
     override_by_filename = {
       [".gitignore"] = {
