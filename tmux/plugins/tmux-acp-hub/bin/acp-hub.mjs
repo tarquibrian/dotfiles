@@ -308,17 +308,16 @@ function projectName(cwd) {
   return path.basename(cwd) || cwd;
 }
 
-function defaultChatTitle(providerLabel, cwd) {
-  return `${providerLabel} - ${projectName(cwd)}`;
+function defaultChatTitle() {
+  return "New chat";
 }
 
 function newChatTitle(providerLabel, cwd, number) {
-  const suffix = number > 1 ? ` ${number}` : "";
-  return `New ${providerLabel} chat${suffix} - ${projectName(cwd)}`;
+  return number > 1 ? `New chat ${number}` : "New chat";
 }
 
-function savedSessionTitle(providerLabel, cwd) {
-  return `Saved ${providerLabel} session - ${projectName(cwd)}`;
+function savedSessionTitle() {
+  return "Saved chat";
 }
 
 function projectKey(provider, cwd) {
@@ -5431,11 +5430,13 @@ class PopupUi {
     const values = {
       "@acp_hub_provider": chat.provider || "",
       "@acp_hub_provider_label": chat.providerLabel || chat.provider || "",
+      "@acp_hub_provider_short": compactProviderLabel(chat.providerLabel || chat.provider || ""),
       "@acp_hub_chat_id": chat.id || "",
       "@acp_hub_session_id": chat.sessionId || "",
       "@acp_hub_project_path": chat.cwd || "",
       "@acp_hub_project_name": chat.projectName || projectName(chat.cwd || ""),
       "@acp_hub_status": chat.status || "",
+      "@acp_hub_status_glyph": statusGlyph(chat.status),
       "@acp_hub_status_detail": compactTmuxText(chat.statusDetail || ""),
       "@acp_hub_mode": chat.mode || "",
       "@acp_hub_model": compactTmuxText(chat.model || chatModel(chat) || ""),
@@ -5762,6 +5763,34 @@ class PopupUi {
       optionId: option?.optionId || null,
     });
     this.pendingPermission = null;
+  }
+}
+
+function statusGlyph(status) {
+  switch (status) {
+    case "idle":
+      return "●";
+    case "responding":
+    case "thinking":
+    case "working":
+    case "planning":
+      return "◐";
+    case "starting":
+    case "cancelling":
+      return "◌";
+    case "permission":
+      return "⏸";
+    case "auth":
+      return "⊘";
+    case "error":
+      return "✗";
+    case "stopped":
+    case "closed":
+      return "○";
+    case "saved":
+      return "·";
+    default:
+      return "•";
   }
 }
 
@@ -8390,11 +8419,13 @@ function syncTmuxChatMetadata(context, chat) {
   const values = {
     "@acp_hub_provider": chat.provider || "",
     "@acp_hub_provider_label": chat.providerLabel || chat.provider || "",
+    "@acp_hub_provider_short": compactProviderLabel(chat.providerLabel || chat.provider || ""),
     "@acp_hub_chat_id": chat.id || "",
     "@acp_hub_session_id": chat.sessionId || "",
     "@acp_hub_project_path": chat.cwd || "",
     "@acp_hub_project_name": chat.projectName || projectName(chat.cwd || ""),
     "@acp_hub_status": chat.status || "",
+    "@acp_hub_status_glyph": statusGlyph(chat.status),
     "@acp_hub_status_detail": compactTmuxText(chat.statusDetail || ""),
     "@acp_hub_mode": chat.mode || "",
     "@acp_hub_model": compactTmuxText(chat.model || chatModel(chat) || ""),

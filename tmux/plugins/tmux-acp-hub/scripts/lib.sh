@@ -174,27 +174,30 @@ set_window_metadata() {
   action="$4"
   project_path="$5"
   project_name="$(basename "$project_path")"
-  window_title="$provider - $project_name"
+  provider_short="$(printf '%s' "$provider" | awk '{ print toupper(substr($0, 1, 1)) substr($0, 2) }')"
+  window_title="New chat"
   status_detail="Starting ACP"
 
   if [ "$action" = "new" ]; then
-    window_title="New $provider chat - $project_name"
+    window_title="New chat"
     status_detail="Creating new ACP session"
   elif [ -n "$chat_id" ]; then
-    window_title="Restored $provider chat - $project_name"
+    window_title="Restored chat"
     status_detail="Restoring ACP session"
   elif [ "$action" = "menu" ]; then
-    window_title="ACP menu - $project_name"
+    window_title="ACP menu"
     status_detail="Opening ACP menu"
   fi
 
   tmux set-window-option -t "$target" -q @acp_hub_provider "$provider"
+  tmux set-window-option -t "$target" -q @acp_hub_provider_short "$provider_short"
   tmux set-window-option -t "$target" -q @acp_hub_chat_id "$chat_id"
   tmux set-window-option -t "$target" -q @acp_hub_action "$action"
   tmux set-window-option -t "$target" -q @acp_hub_project_path "$project_path"
   tmux set-window-option -t "$target" -q @acp_hub_project_name "$project_name"
   tmux set-window-option -t "$target" -q @acp_hub_project_hash "$(path_hash "$project_path")"
   tmux set-window-option -t "$target" -q @acp_hub_status "starting"
+  tmux set-window-option -t "$target" -q @acp_hub_status_glyph "◌"
   tmux set-window-option -t "$target" -q @acp_hub_status_detail "$status_detail"
   tmux set-window-option -t "$target" -q @acp_hub_mode ""
   tmux set-window-option -t "$target" -q @acp_hub_model ""
@@ -233,4 +236,11 @@ set_workspace_metadata() {
   tmux set-option -t "$session" -q @acp_hub_project_hash "$(path_hash "$project_path")"
   tmux set-option -t "$session" -q @acp_hub_parent_client "$parent_client"
   tmux set-option -t "$session" -q @acp_hub_parent_pane "$parent_pane"
+
+  # Inside the ACP workspace, show readable chat labels in the status bar
+  # (glyph + provider + renameable title) instead of the canonical window name.
+  acp_window_status_format=" #{?#{@acp_hub_status_glyph},#{@acp_hub_status_glyph} ,}#{?#{@acp_hub_provider_short},#{@acp_hub_provider_short} ,}#{?#{@acp_hub_title},#{@acp_hub_title},#W} "
+  tmux set-option -t "$session" -q window-status-format "$acp_window_status_format"
+  tmux set-option -t "$session" -q window-status-current-format "$acp_window_status_format"
+  tmux set-option -t "$session" -q window-status-separator ""
 }

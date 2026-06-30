@@ -29,12 +29,20 @@ you can jump between project agents without visiting the normal tmux project
 session first. Mini action menus live under `prefix+y`.
 Set `@acp_hub_workspace_scope` to `global` to restore the single `acp-hub`
 workspace mode.
-Window names are deterministic: `project-hash-provider` for the default chat,
-`project-hash-provider-new`, `project-hash-provider-new-2`, etc. for extra
-new chats, and `project-hash-provider-chatHash` for restored chats.
-Chat titles are human-facing and may differ from tmux window names: the first
-chat uses `Provider - project`, extra chats use `New Provider chat N - project`,
-and saved sessions use the provider title when available.
+Window names are deterministic and used internally for identity: they look like
+`project-hash-provider` for the default chat, `project-hash-provider-new`,
+`project-hash-provider-new-2`, etc. for extra chats, and
+`project-hash-provider-chatHash` for restored ones. Those raw names are not shown
+in the status bar; inside the ACP workspace each window renders as a readable
+label built from chat metadata — a status glyph, the short provider name, and the
+chat title (for example `● Claude  Refactor auth flow`). Renaming the chat with
+`/rename` updates that label without changing the internal window name.
+
+Chat titles are human-facing and default to `New chat`, `New chat 2`, etc.
+(restored sessions default to `Saved chat`); the project and provider are shown
+as their own columns, so titles stay short. Rename a chat to make it easy to find
+later. The `prefix+s` switcher lists chats as
+`<glyph> <status>  <Provider>  <title>   <mode model effort steps>`.
 
 ## Popup Commands
 

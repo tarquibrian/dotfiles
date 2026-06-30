@@ -141,7 +141,7 @@ try {
   const chat = await hub.call("ensure_chat", { provider: "fake", cwd: projectPath });
   assert.equal(chat.status, "idle");
   assert.equal(chat.mode, "test");
-  assert.equal(chat.title, "Fake ACP - project");
+  assert.equal(chat.title, "New chat");
   assert.equal(
     chat.configOptions.find((option) => option.id === "model")?.currentValue,
     "fake-small",
@@ -377,7 +377,7 @@ try {
   const secondChat = await hub.call("new_chat", { provider: "fake", cwd: projectPath });
   assert.notEqual(secondChat.id, chat.id);
   assert.equal(secondChat.status, "idle");
-  assert.equal(secondChat.title, "New Fake ACP chat 2 - project");
+  assert.equal(secondChat.title, "New chat 2");
   assert.equal(secondChat.mode, "plan");
   assert.equal(
     secondChat.configOptions.find((option) => option.id === "model")?.currentValue,
