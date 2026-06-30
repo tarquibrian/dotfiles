@@ -1,0 +1,278 @@
+# tmux-acp-hub
+
+Fresh ACP-based agent hub for tmux popups.
+
+## Keys
+
+- `prefix+m`: toggle the default ACP chat popup for the current project path.
+- `prefix+y`: open the native tmux ACP menu for the current project.
+- `prefix+M`: toggle the full popup ACP menu.
+- `prefix+9`: open Codex for the current project.
+- `prefix+0`: open Claude for the current project.
+- `prefix+(`: create a new Codex chat for the current project.
+- `prefix+)`: create a new Claude chat for the current project.
+- `prefix+s`: outside the popup, open normal tmux sessions; inside `acp-*`,
+  open the tmux tree selector for valid ACP chats/windows, sorted by name with
+  project, provider, status, mode, title, and status detail.
+
+The old `tmux-agent-hub` directory is left installed as a rollback path. The ACP
+hub owns the active bindings while it is loaded from `tmux/conf.d/20-plugins.conf`.
+
+`prefix+m` opens an internal tmux workspace for the current project, named
+`acp-project-hash` by default. Those workspaces are hidden from the normal
+`prefix+s` session chooser, but inside the popup they behave like tmux:
+`prefix+m` detaches/minimizes, `prefix+9` selects or creates the Codex window
+for the current project, and `prefix+0` selects or creates the Claude window
+for the current project. `prefix+s` inside any ACP workspace opens the normal
+tmux tree-style ACP chat selector with chats from all project ACP workspaces, so
+you can jump between project agents without visiting the normal tmux project
+session first. Mini action menus live under `prefix+y`.
+Set `@acp_hub_workspace_scope` to `global` to restore the single `acp-hub`
+workspace mode.
+Window names are deterministic: `project-hash-provider` for the default chat,
+`project-hash-provider-new`, `project-hash-provider-new-2`, etc. for extra
+new chats, and `project-hash-provider-chatHash` for restored chats.
+Chat titles are human-facing and may differ from tmux window names: the first
+chat uses `Provider - project`, extra chats use `New Provider chat N - project`,
+and saved sessions use the provider title when available.
+
+## Popup Commands
+
+- `/menu`: return to the agent/chat menu.
+- `/control`, `/cmd`, or `/panel`: open the tmux Command Center for the
+  active chat.
+- `/chats`: list active and saved chats known by the daemon.
+- `/compose`: write a multiline prompt; finish with a single `.` line.
+- `/edit`: write a prompt in `$VISUAL` or `$EDITOR`.
+- `/new <agent>`: create another ACP session for the current project.
+- `/refresh`: ask providers for saved ACP sessions through `session/list`.
+- `/config`: show config options reported by the active ACP adapter.
+- `/config <id> <value>`: set an ACP session config option.
+- `/model <value>`: set the adapter model config option when reported.
+- `/effort <value>`: set effort/reasoning config when reported.
+- `/commands`: show provider commands reported through ACP.
+- `/modes`: show modes reported by the active ACP adapter.
+- `/mode <value>`: set the active ACP session mode.
+- `/plan`: show the current execution plan with per-step status (a tmux panel
+  when available, otherwise printed in the chat).
+- `/access <profile>`: set a provider-friendly access alias such as
+  `read-only`, `agent`, `full`, `plan`, or `auto`.
+- `/roots`: show the main project path and additional directories.
+- `/roots add <path>`, `/roots remove <path>`, `/roots clear`: persist
+  additional directories for the chat. Active sessions receive them after
+  `/close` and reopen.
+- `/attach <path> [path...]`: attach files to the next prompt. Images are sent
+  as ACP `image` blocks when the agent advertises image support; text files are
+  embedded as ACP `resource` blocks when `embeddedContext` is available; other
+  files fall back to ACP `resource_link`.
+- `@file`: mention and attach a project file inline. Press Tab after `@...` to
+  complete from project files.
+- `/attachments` or `/files`: show pending prompt attachments.
+- `/detach <n>|last|all`: remove pending prompt attachments.
+- `//command`: send a slash command directly to the provider instead of the hub.
+- `/agent <text>`: send raw text directly to the provider.
+- `/q <text>` or `?<text>`: filter chats by title, project, path, provider, or session id.
+- `/p <provider>`: filter provider with `codex`, `claude`, or `all`.
+- `/s <scope>`: filter scope with `project` or `all`.
+- `/clear`: reset menu filters.
+- `/cancel`: cancel the current turn and pending permission requests.
+- `/rename <title>` or `/title <title>`: name the current chat for menus/search.
+- `/close`: stop the active ACP adapter while keeping saved session metadata.
+- `/delete`: permanently delete the current chat (asks to confirm). When the
+  adapter advertises `sessionCapabilities.delete`, the stored ACP session is
+  deleted from the provider too; otherwise the chat is only forgotten locally.
+- `/activity <mode>`: choose tool activity rendering with `compact`, `hidden`, or `debug`.
+- `/debug`: toggle internal hub events in the chat pane.
+- `/exit`: close the popup client only.
+
+Inside tmux, `prefix+y` in an active ACP chat opens the Command Center for that
+chat. Model, effort, config, modes, plan, access, provider commands, new chat,
+rename, workspace roots, prompt attachments, activity display, cancel, close,
+and delete actions use native tmux menus, prompts, status messages, or
+confirmations when possible, so the chat history stays focused on the
+conversation. `Delete chat` confirms first and removes the stored ACP session
+from providers that advertise `sessionCapabilities.delete`. The slash
+commands remain available as a fallback and for scripting. Informational hub
+events such as restore, ready, and command-count notices are hidden by default;
+use `/debug` to show them temporarily.
+When tmux UI is available, long textual fallbacks for config, modes, access,
+commands, roots, and refresh are suppressed in the chat pane; retry with
+`/debug` enabled to print those details in the transcript.
+
+Use `/exit` or the tmux popup toggle to close/minimize the popup without killing
+the agent. Reopening the project/provider returns to the last selected chat.
+Use Command Center `Rename chat` or `/rename <title>` to make a chat easy to
+find later, then `/menu` or `prefix+s` and `/q <title>` to search saved and live
+chats. tmux `prefix+,` renames only the tmux window; it is not persisted as the
+ACP chat title.
+
+Tool lifecycle events use `compact` rendering by default. Completed read/search
+tools are grouped as `Explored`, edit/write tools as `Edited`, command-like tools
+as `Ran`, and active tools use tmux status messages when possible. Use
+`/activity hidden` for a conversation-only transcript, `/activity debug` or
+`/debug` to render the full ACP/tool event stream in the chat pane. Provider
+reasoning/thought chunks are hidden in normal mode and shown only with debug
+rendering.
+
+ACP `plan` updates are kept as live chat state, so the latest plan is always
+available through `/plan`, the Command Center `Plan` entry, and a `plan done/total`
+badge in tmux window metadata and the `prefix+s` switcher. The agent re-sends the
+whole plan on every step change; the transcript renders a `Plan (done/total)`
+block with per-step markers (`x` done, `>` in progress, `-` pending) and skips
+identical repeats so progress is shown without duplicate blocks.
+
+Agent responses are rendered with a small terminal Markdown renderer. It handles
+headings, inline code, bold/italic text, links, images, blockquotes, lists,
+checklists, fenced code blocks, horizontal rules, and streamed Markdown tables.
+Tables are rendered without pipes, with aligned width-aware columns and
+continuous separators. It is not a full CommonMark parser; unsupported Markdown
+falls back to readable plain text.
+
+ACP session config uses the standard `session/set_config_option` and
+`session/set_mode` methods when the adapter implements them. Use `/config` to
+see exact ids and values, or shortcuts such as `/model sonnet`,
+`/effort high`, and `/mode plan` when those options are reported by the active
+adapter. The config menu is actionable in tmux: selecting a value submits the
+matching hub action directly and updates tmux status without echoing a slash
+command into the chat input.
+`/model`, `/effort`, `/modes`, and `/access` open focused actionable menus when
+tmux is available, keeping long option lists out of the chat transcript.
+
+`/access` is a thin alias layer over reported ACP modes/config. It does not
+grant OS permissions by itself; it maps friendly names to the provider's own
+permission modes. For example, Claude modes such as `auto`, `default`,
+`acceptEdits`, `plan`, `dontAsk`, and `bypassPermissions` are selected through
+the same ACP mode/config path. Codex modes are selected when the Codex ACP
+adapter reports equivalent mode/config values.
+
+The main project directory is always the session `cwd`. Command Center
+`Workspace roots` or `/roots add <path>` persists extra roots as ACP
+`additionalDirectories` for restore/load flows when the adapter supports them.
+
+The chat input uses a pinned raw terminal composer when TTY support is
+available. The chat transcript scrolls above a fixed bottom input section with a
+divider, input row, and metadata footer such as
+`gpt-5.5 xhigh · 45k/200k (23%) $0.12 · auto · ~/.config`; when the ACP adapter
+reports model, reasoning, access, permission, or mode values the footer uses
+those values. When the adapter sends ACP `usage_update` events, the footer adds
+a context-window segment (`used/size (percent)`) and the cumulative session cost
+when reported. If
+the current mode changes behavior materially, the divider also shows compact
+badges such as `[PLAN]`, `[READ-ONLY]`, `[FULL-ACCESS]`, or `[ACCEPT-EDITS]`.
+Chats with extra workspace roots show a `+N roots` footer segment. Pending
+prompt files render as compact chips such as `[Image #1 screen.png]` and
+`[File #1 notes.md]` above the input, while the footer shows attachment count
+and total size. The composer has a subtle compact shaded input area and uses
+`❯` as the input marker. It grows up to six visual rows as the
+prompt grows, and supports multiline input with `Ctrl+J`, `Alt/Option+J`, or
+`Alt/Option+Enter` for a newline while plain `Enter` sends. While the agent is
+responding or working, the composer divider shows an animated status spinner.
+Sending a prompt while a turn is still active queues it instead of erroring: the
+footer shows an `N queued` segment and the queued prompts are dispatched in order
+as each turn finishes. Cancelling the active turn (`/cancel` or `Ctrl+C`) drops
+any queued prompts.
+Pasting one or more valid file paths attaches those files instead of inserting
+the path text; image files render as `[Image #N ...]` chips and are shown as
+`[IMAGE1]` entries in the submitted transcript. Press `Enter` on an empty
+composer with pending attachments to send them; press Backspace on an empty
+composer to remove the last pending attachment. Very large pasted text blocks
+are stored as temporary text-file attachments under the hub cache so the input
+stays usable; normal-sized multiline pastes remain editable in the composer.
+The editor supports left/right cursor movement, Home/End or `Ctrl+A`/`Ctrl+E`,
+`Ctrl+U`, `Ctrl+K`, `Ctrl+W`, `Ctrl+Y`, `Ctrl+L`, `Alt+B`, `Alt+F`, Up/Down
+history, `Ctrl+R` reverse history search, slash-command hints, `@file` hints,
+and Tab completion for slash commands or project file mentions. Input history
+is persisted locally for future popups. Drafts are persisted per chat while
+editing and restored when the popup is reopened; a submitted prompt clears its
+draft. Double `Esc` clears the current input and stores it in the local kill
+ring for `Ctrl+Y`. `Ctrl+C` requests cancellation when the active chat is
+responding, thinking, planning, working, or waiting for permission; otherwise
+it clears non-empty input first and exits only when the input is already empty.
+Long prompts wrap into visual rows inside the composer; Up/Down moves across
+wrapped rows before falling back to history. Bracketed paste is enabled by default, so pasted code
+blocks/logs are inserted as one operation and internal newlines do not submit the
+prompt. Hints render for slash commands, multiline input, paste mode, or pending
+attachments. Set `ACP_HUB_PINNED_INPUT=0` to use the inline raw prompt,
+`ACP_HUB_RAW_INPUT=0` to fall back to Node readline, or
+`ACP_HUB_BRACKETED_PASTE=0` to disable bracketed paste.
+
+## Runtime
+
+The popup is only a client. A background daemon keeps ACP agent processes alive
+through `~/.cache/tmux-acp-hub/hub.sock`, so closing the popup does not kill the
+chat. A permission request raised while the popup is closed stays pending instead
+of being auto-cancelled: the chat status shows `permission` (visible in tmux
+window badges and the `prefix+s` switcher), and reopening the popup re-surfaces
+the request so you can still answer it. Unanswered requests cancel after a
+five-minute timeout.
+
+Session metadata is persisted in `~/.cache/tmux-acp-hub/registry.json`. Prompt
+drafts and input history live in `drafts.json` and `input-history.json` in the
+same cache directory; corrupt draft/history JSON is backed up as `.bad-*` and
+recreated automatically.
+
+Conceptually, visible tmux sessions remain your projects. Each project gets a
+hidden ACP popup workspace, while the ACP daemon remains the global source of
+truth for chat state and metadata.
+
+Default adapters:
+
+- `codex`: `npx -y @zed-industries/codex-acp@0.16.0`
+- `claude`: `npx -y @agentclientprotocol/claude-agent-acp@0.46.0`
+
+Override providers in:
+
+```json
+~/.config/tmux-acp-hub/agents.json
+```
+
+Use the same shape as `agents.json` in this plugin.
+
+Provider defaults can include ACP config values. They are applied after
+`session/new`, `session/load`, or `session/resume` only when the adapter reports
+matching options:
+
+```json
+{
+  "agents": {
+    "claude": {
+      "configDefaults": {
+        "model": "sonnet",
+        "effort": "high",
+        "mode": "plan"
+      }
+    }
+  }
+}
+```
+
+The hub also remembers the last selected config per project/provider, so a new
+chat inherits the model/effort you used most recently for that project.
+
+## Final Checks
+
+- `prefix+m`: opens/minimizes the project ACP popup.
+- `prefix+y`: opens Command Center; Model, Effort, Config, Modes, Access,
+  Roots, New Chat, Rename, Cancel, and Close should use tmux UI rather than
+  writing control text into the chat.
+- `prefix+s`: outside ACP, shows normal tmux sessions; inside ACP, shows the
+  tree-style ACP chat/window selector.
+- `prefix+9` / `prefix+0`: open or focus Codex/Claude for the current project.
+- `prefix+(` / `prefix+)`: create new Codex/Claude chats for the current
+  project.
+- `/debug`: temporarily prints hub internals and long fallback details into the
+  chat pane.
+
+If the daemon state looks stale after heavy changes:
+
+```sh
+node ~/.config/tmux/plugins/tmux-acp-hub/bin/acp-hub.mjs stop
+```
+
+Then reopen with `prefix+m` or a provider key.
+
+## Tests
+
+```sh
+node ~/.config/tmux/plugins/tmux-acp-hub/tests/smoke.mjs
+```

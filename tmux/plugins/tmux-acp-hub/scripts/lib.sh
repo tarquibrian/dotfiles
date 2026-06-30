@@ -1,0 +1,236 @@
+#!/usr/bin/env sh
+
+tmux_option() {
+  value="$(tmux show-option -gqv "$1" 2>/dev/null || true)"
+  [ -n "$value" ] && printf "%s" "$value" || printf "%s" "$2"
+}
+
+project_root() {
+  git -C "$1" rev-parse --show-toplevel 2>/dev/null || printf "%s" "$1"
+}
+
+path_hash() {
+  hash_length="$(tmux_option @acp_hub_hash_length 8)"
+
+  if command -v md5sum >/dev/null 2>&1; then
+    printf "%s" "$1" | md5sum | cut -c1-"$hash_length"
+  else
+    printf "%s" "$1" | md5 | cut -c1-"$hash_length"
+  fi
+}
+
+acp_workspace_scope() {
+  tmux_option @acp_hub_workspace_scope "project"
+}
+
+acp_global_session_name() {
+  tmux_option @acp_hub_workspace_session "acp-hub"
+}
+
+acp_project_session_name() {
+  project_path="$1"
+  prefix="$(tmux_option @acp_hub_session_prefix acp)"
+  project_slug="$(safe_name "$(basename "$project_path")")"
+  project_hash="$(path_hash "$project_path")"
+
+  printf "%s-%s-%s" "$prefix" "$project_slug" "$project_hash"
+}
+
+acp_session_name() {
+  project_path="${1:-}"
+
+  if [ "$(acp_workspace_scope)" = "global" ] || [ -z "$project_path" ]; then
+    acp_global_session_name
+    return
+  fi
+
+  acp_project_session_name "$project_path"
+}
+
+is_acp_session() {
+  prefix="$(tmux_option @acp_hub_session_prefix acp)"
+  workspace="$(acp_global_session_name)"
+
+  case "$1" in
+    "$workspace") return 0 ;;
+    "$prefix"-*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+window_exists() {
+  tmux list-windows -t "$1" -F "#{window_name}" 2>/dev/null | grep -Fxq "$2"
+}
+
+window_id_for() {
+  tmux list-windows -t "$1" -F "#{window_id} #{window_name}" 2>/dev/null | awk -v name="$2" '$2 == name { print $1; exit }'
+}
+
+current_acp_window_for() {
+  current_session="$1"
+  current_project_path="$2"
+  current_provider="$3"
+
+  tmux has-session -t "$current_session" 2>/dev/null || return 1
+  tmux list-windows -t "$current_session" -F "#{@acp_hub_project_path}|#{@acp_hub_provider}|#{@acp_hub_action}|#{@acp_hub_status}|#{@acp_hub_updated_at}|#{window_activity}|#{window_id}" 2>/dev/null |
+    awk -F "|" -v project="$current_project_path" -v provider="$current_provider" '
+      $1 == project && $2 == provider && $3 != "menu" && $4 != "closed" && $4 != "stopped" && $4 != "error" {
+        score = $5 != "" ? $5 : sprintf("%020d", $6)
+        if (best == "" || score > best_score) {
+          best = $7
+          best_score = score
+        }
+      }
+      END {
+        if (best != "") print best
+      }
+    '
+}
+
+safe_name() {
+  value="$(printf "%s" "$1" | tr -cs '[:alnum:]_.-' '-' | sed 's/^[^[:alnum:]]*//;s/[^[:alnum:]]*$//')"
+  [ -n "$value" ] && printf "%.24s" "$value" || printf "project"
+}
+
+canonical_acp_window_name() {
+  canonical_project_path="$1"
+  canonical_provider="$2"
+  canonical_chat_id="$3"
+  canonical_action="$4"
+  canonical_project_slug="$(safe_name "$(basename "$canonical_project_path")")"
+  canonical_project_hash="$(path_hash "$canonical_project_path")"
+
+  if [ "$canonical_action" = "menu" ]; then
+    printf "menu"
+  elif [ -n "$canonical_chat_id" ]; then
+    printf "%s-%s-%s-%s" "$canonical_project_slug" "$canonical_project_hash" "$canonical_provider" "$(path_hash "$canonical_chat_id")"
+  elif [ "$canonical_action" = "new" ]; then
+    printf "%s-%s-%s-new" "$canonical_project_slug" "$canonical_project_hash" "$canonical_provider"
+  else
+    printf "%s-%s-%s" "$canonical_project_slug" "$canonical_project_hash" "$canonical_provider"
+  fi
+}
+
+unique_window_name() {
+  unique_session="$1"
+  unique_base="$2"
+  unique_current_id="${3:-}"
+  unique_candidate="$unique_base"
+  unique_index=2
+
+  while :; do
+    unique_existing_id="$(window_id_for "$unique_session" "$unique_candidate")"
+    if [ -z "$unique_existing_id" ] || [ "$unique_existing_id" = "$unique_current_id" ]; then
+      printf "%s" "$unique_candidate"
+      return 0
+    fi
+
+    unique_candidate="$unique_base-$unique_index"
+    unique_index=$((unique_index + 1))
+  done
+}
+
+cleanup_workspace_windows() {
+  cleanup_session="$1"
+  cleanup_separator="|"
+
+  tmux has-session -t "$cleanup_session" 2>/dev/null || return 0
+
+  tmux list-windows -t "$cleanup_session" -F "#{window_id}|#{window_name}|#{@acp_hub_project_path}|#{@acp_hub_provider}|#{@acp_hub_chat_id}|#{@acp_hub_action}" 2>/dev/null |
+    while IFS="$cleanup_separator" read -r cleanup_window_id cleanup_window_name cleanup_project_path cleanup_provider cleanup_chat_id cleanup_action; do
+      [ -n "$cleanup_window_id" ] || continue
+      [ -n "$cleanup_project_path" ] || continue
+      [ -n "$cleanup_provider" ] || continue
+
+      cleanup_desired=""
+      cleanup_canonical="$(canonical_acp_window_name "$cleanup_project_path" "$cleanup_provider" "$cleanup_chat_id" "$cleanup_action")"
+
+      case "$cleanup_window_name" in
+        [![:alnum:]]*) cleanup_desired="$cleanup_canonical" ;;
+      esac
+
+      if [ -z "$cleanup_desired" ] && [ "$cleanup_action" = "new" ]; then
+        case "$cleanup_window_name" in
+          "$cleanup_canonical"-[0-9]*-*) cleanup_desired="$cleanup_canonical" ;;
+        esac
+      fi
+
+      [ -n "$cleanup_desired" ] || continue
+      cleanup_existing_id="$(window_id_for "$cleanup_session" "$cleanup_desired")"
+      if [ -n "$cleanup_existing_id" ] && [ "$cleanup_existing_id" != "$cleanup_window_id" ]; then
+        cleanup_desired="$cleanup_desired-legacy"
+      fi
+
+      cleanup_target="$(unique_window_name "$cleanup_session" "$cleanup_desired" "$cleanup_window_id")"
+      [ "$cleanup_window_name" = "$cleanup_target" ] && continue
+      tmux rename-window -t "$cleanup_window_id" "$cleanup_target" 2>/dev/null || true
+    done
+}
+
+set_window_metadata() {
+  target="$1"
+  provider="$2"
+  chat_id="$3"
+  action="$4"
+  project_path="$5"
+  project_name="$(basename "$project_path")"
+  window_title="$provider - $project_name"
+  status_detail="Starting ACP"
+
+  if [ "$action" = "new" ]; then
+    window_title="New $provider chat - $project_name"
+    status_detail="Creating new ACP session"
+  elif [ -n "$chat_id" ]; then
+    window_title="Restored $provider chat - $project_name"
+    status_detail="Restoring ACP session"
+  elif [ "$action" = "menu" ]; then
+    window_title="ACP menu - $project_name"
+    status_detail="Opening ACP menu"
+  fi
+
+  tmux set-window-option -t "$target" -q @acp_hub_provider "$provider"
+  tmux set-window-option -t "$target" -q @acp_hub_chat_id "$chat_id"
+  tmux set-window-option -t "$target" -q @acp_hub_action "$action"
+  tmux set-window-option -t "$target" -q @acp_hub_project_path "$project_path"
+  tmux set-window-option -t "$target" -q @acp_hub_project_name "$project_name"
+  tmux set-window-option -t "$target" -q @acp_hub_project_hash "$(path_hash "$project_path")"
+  tmux set-window-option -t "$target" -q @acp_hub_status "starting"
+  tmux set-window-option -t "$target" -q @acp_hub_status_detail "$status_detail"
+  tmux set-window-option -t "$target" -q @acp_hub_mode ""
+  tmux set-window-option -t "$target" -q @acp_hub_model ""
+  tmux set-window-option -t "$target" -q @acp_hub_effort ""
+  tmux set-window-option -t "$target" -q @acp_hub_title "$window_title"
+}
+
+shell_quote() {
+  printf "'%s'" "$(printf "%s" "$1" | sed "s/'/'\\\\''/g")"
+}
+
+popup_width() {
+  tmux_option @acp_hub_popup_width "90%"
+}
+
+popup_height() {
+  tmux_option @acp_hub_popup_height "85%"
+}
+
+node_bin() {
+  tmux_option @acp_hub_node "node"
+}
+
+default_agent() {
+  tmux_option @acp_hub_default_agent "codex"
+}
+
+set_workspace_metadata() {
+  session="$1"
+  project_path="$2"
+  parent_client="$3"
+  parent_pane="$4"
+
+  tmux set-option -t "$session" -q @acp_hub_project_path "$project_path"
+  tmux set-option -t "$session" -q @acp_hub_project_name "$(basename "$project_path")"
+  tmux set-option -t "$session" -q @acp_hub_project_hash "$(path_hash "$project_path")"
+  tmux set-option -t "$session" -q @acp_hub_parent_client "$parent_client"
+  tmux set-option -t "$session" -q @acp_hub_parent_pane "$parent_pane"
+}
