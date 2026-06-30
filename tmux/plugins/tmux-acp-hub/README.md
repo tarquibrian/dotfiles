@@ -55,6 +55,9 @@ and saved sessions use the provider title when available.
 - `/mode <value>`: set the active ACP session mode.
 - `/plan`: show the current execution plan with per-step status (a tmux panel
   when available, otherwise printed in the chat).
+- `/auth`: list authentication methods advertised by the adapter.
+- `/auth <id>` or `/auth <n>`: authenticate with the chosen method, then retry
+  session creation.
 - `/access <profile>`: set a provider-friendly access alias such as
   `read-only`, `agent`, `full`, `plan`, or `auto`.
 - `/roots`: show the main project path and additional directories.
@@ -205,6 +208,14 @@ of being auto-cancelled: the chat status shows `permission` (visible in tmux
 window badges and the `prefix+s` switcher), and reopening the popup re-surfaces
 the request so you can still answer it. Unanswered requests cancel after a
 five-minute timeout.
+
+When an adapter reports `auth_required` (ACP error `-32000`) while creating a
+session, the chat enters an `auth` state instead of failing: the adapter stays
+running and the advertised authentication methods are listed in the chat. Use
+`/auth <id>` or the Command Center `Authenticate` entry to run the ACP
+`authenticate` method and retry session creation. Environment-variable methods
+are not run through `authenticate`; the hub tells you which variables to set
+before reopening the chat, since adapters read them at startup.
 
 Session metadata is persisted in `~/.cache/tmux-acp-hub/registry.json`. Prompt
 drafts and input history live in `drafts.json` and `input-history.json` in the

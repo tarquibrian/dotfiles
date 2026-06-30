@@ -99,6 +99,12 @@ await fs.writeFile(
           command: process.execPath,
           args: [FAKE_AGENT],
         },
+        fakeauth: {
+          label: "Fake Auth ACP",
+          command: process.execPath,
+          args: [FAKE_AGENT],
+          env: { FAKE_REQUIRE_AUTH: "1" },
+        },
       },
     },
     null,
@@ -337,6 +343,17 @@ try {
   );
   const drained = (await hub.call("subscribe", { chatId: chat.id })).chat;
   assert.equal(drained.queued, 0);
+
+  // authenticate: an adapter that needs auth reports `auth` status with the
+  // advertised methods; authenticating retries session creation to reach idle.
+  const authChat = await hub.call("ensure_chat", { provider: "fakeauth", cwd: projectPath });
+  assert.equal(authChat.status, "auth");
+  assert.ok(authChat.authMethods.some((method) => method.id === "token"));
+  assert.equal(authChat.sessionId, null);
+  const authResult = await hub.call("authenticate", { chatId: authChat.id, methodId: "token" });
+  assert.equal(authResult.chat.status, "idle");
+  assert.ok(authResult.chat.sessionId);
+  await hub.call("close_chat", { chatId: authResult.chat.id });
 
   const secondChat = await hub.call("new_chat", { provider: "fake", cwd: projectPath });
   assert.notEqual(secondChat.id, chat.id);

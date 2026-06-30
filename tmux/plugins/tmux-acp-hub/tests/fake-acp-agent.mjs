@@ -7,6 +7,8 @@ let currentSessionId = null;
 let currentMode = "test";
 let currentModel = "fake-small";
 let currentEffort = "low";
+const requireAuth = process.env.FAKE_REQUIRE_AUTH === "1";
+let authed = false;
 
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
@@ -55,12 +57,28 @@ async function handleMessage(message) {
           resume: {},
         },
       },
-      authMethods: [],
+      authMethods: requireAuth
+        ? [{ id: "token", name: "Token login", description: "Fake interactive auth" }]
+        : [],
     });
     return;
   }
 
+  if (message.method === "authenticate") {
+    if (message.params?.methodId !== "token") {
+      respondError(message.id, -32602, `Unknown auth method: ${message.params?.methodId}`);
+      return;
+    }
+    authed = true;
+    respond(message.id, {});
+    return;
+  }
+
   if (message.method === "session/new") {
+    if (requireAuth && !authed) {
+      respondError(message.id, -32000, "Authentication required");
+      return;
+    }
     currentSessionId = `fake-session-${process.pid}`;
     currentMode = "test";
     respond(message.id, {

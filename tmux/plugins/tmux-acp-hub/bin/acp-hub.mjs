@@ -731,6 +731,9 @@ class HubDaemon {
         case "delete_chat":
           result = await this.deleteChat(params.chatId);
           break;
+        case "authenticate":
+          result = await this.authenticate(params.chatId, params.methodId);
+          break;
         case "rename_chat":
           result = this.renameChat(params.chatId, params.title);
           break;
@@ -903,6 +906,8 @@ class HubDaemon {
       usage: null,
       plan: null,
       promptQueue: [],
+      authMethods: input.authMethods || [],
+      pendingAuthOptions: null,
       suppressExitEvent: false,
     };
     return chat;
@@ -988,67 +993,18 @@ class HubDaemon {
       chat.agentCapabilities = init.agentCapabilities || null;
       chat.authMethods = init.authMethods || [];
 
-      let session;
-      const restoreSessionId = options.sessionId || chat.sessionId;
-      const additionalDirectories = Array.isArray(options.additionalDirectories)
-        ? options.additionalDirectories
-        : chat.additionalDirectories || [];
-      chat.additionalDirectories = additionalDirectories;
-
-      if (options.lifecycle === "restore" && restoreSessionId) {
-        if (supportsSessionResume(chat)) {
-          this.setStatus(chat, "starting", "Resuming ACP session");
-          session = await chat.peer.call(
-            "session/resume",
-            {
-              sessionId: restoreSessionId,
-              cwd: chat.cwd,
-              additionalDirectories,
-              mcpServers: [],
-            },
-            { timeoutMs: 60000 },
-          );
-        } else if (supportsSessionLoad(chat)) {
-          this.setStatus(chat, "starting", "Loading ACP session");
-          session = await chat.peer.call(
-            "session/load",
-            {
-              sessionId: restoreSessionId,
-              cwd: chat.cwd,
-              additionalDirectories,
-              mcpServers: [],
-            },
-            { timeoutMs: 60000 },
-          );
-        } else {
-          throw new Error("Agent does not advertise session/resume or session/load");
-        }
-      } else {
-        this.setStatus(chat, "starting", "Creating ACP session");
-        session = await chat.peer.call(
-          "session/new",
-          {
-            cwd: chat.cwd,
-            mcpServers: [],
-          },
-          { timeoutMs: 60000 },
-        );
+      await this.establishSession(chat, agent, options);
+    } catch (error) {
+      // The agent requires authentication before a session can be created. Keep
+      // the adapter alive so the user can authenticate and retry instead of
+      // tearing everything down with a cryptic error.
+      if (error.code === -32000) {
+        chat.pendingAuthOptions = options;
+        this.setStatus(chat, "auth", "Authentication required");
+        this.emitAuthRequired(chat);
+        return;
       }
 
-      chat.sessionId = session.sessionId || restoreSessionId;
-      if (session.title) chat.title = session.title;
-      chat.modes = session.modes || null;
-      chat.mode = session.modes?.currentModeId || null;
-      chat.configOptions = session.configOptions || [];
-      syncChatModeFromConfig(chat);
-      await this.applyDesiredConfig(chat, agent);
-      this.setStatus(chat, "idle", "Ready");
-      this.addEvent(chat, {
-        type: "system",
-        level: "success",
-        text: `ACP session ready: ${chat.sessionId}`,
-      });
-    } catch (error) {
       this.setStatus(chat, "error", error.message || String(error));
       this.addEvent(chat, {
         type: "error",
@@ -1071,6 +1027,116 @@ class HubDaemon {
       chat.pid = null;
       throw error;
     }
+  }
+
+  async establishSession(chat, agent, options = {}) {
+    let session;
+    const restoreSessionId = options.sessionId || chat.sessionId;
+    const additionalDirectories = Array.isArray(options.additionalDirectories)
+      ? options.additionalDirectories
+      : chat.additionalDirectories || [];
+    chat.additionalDirectories = additionalDirectories;
+
+    if (options.lifecycle === "restore" && restoreSessionId) {
+      if (supportsSessionResume(chat)) {
+        this.setStatus(chat, "starting", "Resuming ACP session");
+        session = await chat.peer.call(
+          "session/resume",
+          { sessionId: restoreSessionId, cwd: chat.cwd, additionalDirectories, mcpServers: [] },
+          { timeoutMs: 60000 },
+        );
+      } else if (supportsSessionLoad(chat)) {
+        this.setStatus(chat, "starting", "Loading ACP session");
+        session = await chat.peer.call(
+          "session/load",
+          { sessionId: restoreSessionId, cwd: chat.cwd, additionalDirectories, mcpServers: [] },
+          { timeoutMs: 60000 },
+        );
+      } else {
+        throw new Error("Agent does not advertise session/resume or session/load");
+      }
+    } else {
+      this.setStatus(chat, "starting", "Creating ACP session");
+      session = await chat.peer.call(
+        "session/new",
+        { cwd: chat.cwd, mcpServers: [] },
+        { timeoutMs: 60000 },
+      );
+    }
+
+    chat.sessionId = session.sessionId || restoreSessionId;
+    if (session.title) chat.title = session.title;
+    chat.modes = session.modes || null;
+    chat.mode = session.modes?.currentModeId || null;
+    chat.configOptions = session.configOptions || [];
+    syncChatModeFromConfig(chat);
+    await this.applyDesiredConfig(chat, agent);
+    this.setStatus(chat, "idle", "Ready");
+    this.addEvent(chat, {
+      type: "system",
+      level: "success",
+      text: `ACP session ready: ${chat.sessionId}`,
+    });
+  }
+
+  emitAuthRequired(chat) {
+    const methods = chat.authMethods || [];
+    const lines = methods.map((method, index) => {
+      const id = method.id || method.methodId || `method-${index + 1}`;
+      const name = method.name || id;
+      const vars = Array.isArray(method.vars) ? method.vars.map((v) => v.name).filter(Boolean) : [];
+      const hint =
+        method.type === "env_var" && vars.length
+          ? ` — set ${vars.join(", ")} and reopen the chat`
+          : "";
+      return `  ${index + 1}. ${name} [${id}]${hint}`;
+    });
+    this.addEvent(chat, {
+      type: "auth_required",
+      methods,
+      text: methods.length
+        ? `Authentication required for ${chat.providerLabel}.\nAvailable methods:\n${lines.join("\n")}\nUse /auth <id> to authenticate.`
+        : `Authentication required for ${chat.providerLabel}, but the adapter advertised no methods.`,
+    });
+  }
+
+  async authenticate(chatId, methodId) {
+    const chat = this.requireChat(chatId);
+    if (!chat.peer) throw new Error("ACP adapter is not running");
+
+    const methods = chat.authMethods || [];
+    const method =
+      methods.find((candidate) => (candidate.id || candidate.methodId) === methodId) ||
+      (methods.length === 1 ? methods[0] : null);
+    if (!method) throw new Error(`Unknown auth method: ${methodId}`);
+
+    const resolvedId = method.id || method.methodId || methodId;
+    if (method.type === "env_var") {
+      const vars = Array.isArray(method.vars) ? method.vars.map((v) => v.name).filter(Boolean) : [];
+      throw new Error(
+        `${method.name || resolvedId} is an environment-variable method. Set ${
+          vars.join(", ") || "the required variables"
+        } in your environment and reopen the chat; the adapter reads them at startup.`,
+      );
+    }
+
+    this.setStatus(chat, "starting", `Authenticating: ${method.name || resolvedId}`);
+    await chat.peer.call("authenticate", { methodId: resolvedId }, { timeoutMs: 120000 });
+    this.addEvent(chat, {
+      type: "system",
+      level: "success",
+      text: `Authenticated with ${method.name || resolvedId}`,
+    });
+
+    const agent = this.agentConfig(chat.provider);
+    await this.establishSession(chat, agent, chat.pendingAuthOptions || { lifecycle: "new" });
+    chat.pendingAuthOptions = null;
+
+    if (chat.sessionId) {
+      this.rekeyChat(chat, chatIdFor(chat.provider, chat.cwd, chat.sessionId));
+      this.rememberChat(chat, { makeCurrent: true });
+    }
+    return { ok: true, chat: this.chatSummary(chat) };
   }
 
   nextProjectChatNumber(provider, cwd) {
@@ -2119,6 +2185,7 @@ class HubDaemon {
       usage: record.usage || null,
       plan: null,
       queued: 0,
+      authMethods: [],
       active: false,
       source: record.source || "local",
     };
@@ -2149,6 +2216,7 @@ class HubDaemon {
       usage: chat.usage || null,
       plan: chat.plan || null,
       queued: chat.promptQueue?.length || 0,
+      authMethods: chat.authMethods || [],
       active: true,
       source: "active",
     };
@@ -2749,6 +2817,15 @@ class PopupUi {
         if (line === "/plan") {
           if (this.showPlanPanel()) continue;
           this.showPlan();
+          continue;
+        }
+        if (line === "/auth") {
+          if (this.showAuthPanel()) continue;
+          this.printAuthMethods();
+          continue;
+        }
+        if (line.startsWith("/auth ")) {
+          await this.authenticateCurrentChat(line.slice(6).trim());
           continue;
         }
         if (line.startsWith("/allow")) {
@@ -5385,6 +5462,9 @@ class PopupUi {
       case "permission":
         this.renderPermission(event);
         break;
+      case "auth_required":
+        this.logLine(`\n${c("yellow", event.text || "Authentication required")}`);
+        break;
       case "turn_done":
         this.flushChunkBuffer({ force: true });
         this.closeActivityBlock();
@@ -5528,6 +5608,56 @@ class PopupUi {
     }
     this.lastPlanSignature = "";
     this.renderPlan(plan.entries, { replay: true });
+  }
+
+  showAuthPanel() {
+    const context = this.tmuxContext();
+    return this.showTmuxMenu("ACP Authentication", buildAuthPanelItems(this.currentChat, context, this.cwd));
+  }
+
+  printAuthMethods() {
+    const methods = this.currentChat?.authMethods || [];
+    if (!methods.length) {
+      this.notify("no auth methods reported by this adapter");
+      return;
+    }
+    this.logLine(c("bold", "\nAuthentication methods"));
+    methods.forEach((method, index) => {
+      const id = method.id || method.methodId || `method-${index + 1}`;
+      const name = method.name || id;
+      const type = method.type ? c("dim", ` (${method.type})`) : "";
+      this.logLine(`${index + 1}. ${name} ${c("dim", `[${id}]`)}${type}`);
+      if (method.description) this.logLine(c("dim", `   ${method.description}`));
+    });
+    this.logLine(c("dim", "Use /auth <id> or /auth <n>"));
+  }
+
+  async authenticateCurrentChat(arg) {
+    const chatId = this.currentChat?.id;
+    if (!chatId) return;
+    const methods = this.currentChat?.authMethods || [];
+    if (!methods.length) {
+      this.notify("no auth methods reported by this adapter");
+      return;
+    }
+
+    let methodId = arg;
+    const byNumber = Number(arg);
+    if (Number.isInteger(byNumber) && byNumber >= 1 && byNumber <= methods.length) {
+      methodId = methods[byNumber - 1].id || methods[byNumber - 1].methodId;
+    } else if (!methodId && methods.length === 1) {
+      methodId = methods[0].id || methods[0].methodId;
+    } else if (!methodId) {
+      this.printAuthMethods();
+      return;
+    }
+
+    try {
+      await this.hub.call("authenticate", { chatId, methodId });
+      this.notify("authenticated");
+    } catch (error) {
+      this.logLine(c("red", `Auth failed: ${error.message}`));
+    }
   }
 
   setActivityMode(line) {
@@ -7519,6 +7649,14 @@ async function runTmuxAction(args) {
         break;
       }
 
+      case "auth": {
+        if (!value) throw new Error("Auth method is empty");
+        const result = await hub.call("authenticate", { chatId, methodId: value });
+        syncTmuxChatMetadata(context, result.chat);
+        tmuxDisplayMessage(context, "acp-hub: authenticated");
+        break;
+      }
+
       case "cancel":
         await hub.call("cancel", { chatId });
         tmuxDisplayMessage(context, "acp-hub: cancel requested");
@@ -7592,6 +7730,8 @@ function buildTmuxPanelView(panel, chat, context, cwd, extras = {}) {
       return { title: "Workspace Roots", items: buildRootsPanelItems(chat, context, cwd) };
     case "plan":
       return { title: "ACP Plan", items: buildPlanPanelItems(chat, context) };
+    case "auth":
+      return { title: "ACP Authentication", items: buildAuthPanelItems(chat, context, cwd) };
     case "activity":
       return { title: "Tool Activity", items: buildActivityPanelItems(context) };
     case "control":
@@ -7625,6 +7765,9 @@ function buildCommandCenterPanelItems(chat, context, cwd) {
     { label: "Effort / reasoning", key: "f", command: tmuxPanelCommand(cwd, context, "effort", chat.id) },
     { label: "Modes", key: "o", command: tmuxPanelCommand(cwd, context, "modes", chat.id) },
     { label: "Plan", key: "P", command: tmuxPanelCommand(cwd, context, "plan", chat.id) },
+    ...(chat.authMethods?.length
+      ? [{ label: "Authenticate", key: "A", command: tmuxPanelCommand(cwd, context, "auth", chat.id) }]
+      : []),
     { label: "Access / permissions", key: "a", command: tmuxPanelCommand(cwd, context, "access", chat.id) },
     { label: "Workspace roots", key: "w", command: tmuxPanelCommand(cwd, context, "roots", chat.id) },
     { label: "New chat", key: "n", command: tmuxPanelCommand(cwd, context, "new", chat.id) },
@@ -7857,6 +8000,33 @@ function planMenuMarker(status) {
   if (status === "completed") return "[x]";
   if (status === "in_progress") return "[~]";
   return "[ ]";
+}
+
+function buildAuthPanelItems(chat, context, cwd) {
+  if (!chat) return [{ label: "No active ACP chat found for this pane", disabled: true }];
+
+  const methods = chat.authMethods || [];
+  if (!methods.length) {
+    return [{ label: "No auth methods reported by this adapter", disabled: true }];
+  }
+
+  const items = [
+    { label: `Authenticate ${chat.providerLabel || chat.provider || ""}`.trim(), disabled: true },
+    { separator: true },
+  ];
+  for (const method of methods) {
+    const id = method.id || method.methodId || "";
+    const name = method.name || id;
+    if (method.type === "env_var") {
+      const vars = Array.isArray(method.vars)
+        ? method.vars.map((v) => v.name).filter(Boolean).join(", ")
+        : "";
+      items.push({ label: `${name}  (set ${vars || "env vars"} + reopen)`, disabled: true });
+    } else {
+      items.push({ label: name, command: tmuxActionCommand(cwd, context, "auth", chat.id, id) });
+    }
+  }
+  return items;
 }
 
 function buildPlanPanelItems(chat, context) {
