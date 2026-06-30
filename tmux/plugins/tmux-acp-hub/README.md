@@ -58,6 +58,7 @@ and saved sessions use the provider title when available.
 - `/auth`: list authentication methods advertised by the adapter.
 - `/auth <id>` or `/auth <n>`: authenticate with the chosen method, then retry
   session creation.
+- `/mcp`: list the MCP servers passed to the current chat's session.
 - `/access <profile>`: set a provider-friendly access alias such as
   `read-only`, `agent`, `full`, `plan`, or `auto`.
 - `/roots`: show the main project path and additional directories.
@@ -259,6 +260,38 @@ matching options:
 
 The hub also remembers the last selected config per project/provider, so a new
 chat inherits the model/effort you used most recently for that project.
+
+### MCP servers
+
+Attach MCP servers to agent sessions with a top-level `mcpServers` array (applied
+to every agent) and/or a per-agent `mcpServers` array. They are passed to
+`session/new`, `session/load`, and `session/resume`. `stdio` servers are
+supported by every agent; `http` and `sse` servers are only sent when the agent
+advertises the matching `mcpCapabilities`, and skipped ones are reported in the
+chat. `env`/`headers` accept either an ACP `[{name,value}]` list or a plain
+`{KEY: "value"}` object.
+
+```json
+{
+  "mcpServers": [
+    {
+      "name": "filesystem",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path"],
+      "env": {}
+    },
+    {
+      "name": "context7",
+      "type": "http",
+      "url": "https://mcp.example.com",
+      "headers": { "Authorization": "Bearer TOKEN" }
+    }
+  ]
+}
+```
+
+Use `/mcp` or the Command Center `MCP servers` entry to see what was sent for a
+chat; the composer footer shows a `+N mcp` segment.
 
 ## Final Checks
 

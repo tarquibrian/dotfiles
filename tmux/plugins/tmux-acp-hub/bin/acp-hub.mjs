@@ -908,6 +908,7 @@ class HubDaemon {
       promptQueue: [],
       authMethods: input.authMethods || [],
       pendingAuthOptions: null,
+      mcpServers: [],
       suppressExitEvent: false,
     };
     return chat;
@@ -1037,19 +1038,33 @@ class HubDaemon {
       : chat.additionalDirectories || [];
     chat.additionalDirectories = additionalDirectories;
 
+    const { servers: mcpServers, skipped: skippedMcp } = resolveMcpServers(
+      this.config,
+      agent,
+      chat.agentCapabilities,
+    );
+    chat.mcpServers = mcpServers;
+    if (skippedMcp.length) {
+      this.addEvent(chat, {
+        type: "system",
+        level: "warn",
+        text: `Skipped MCP servers: ${skippedMcp.map((s) => `${s.skipped} (${s.reason})`).join(", ")}`,
+      });
+    }
+
     if (options.lifecycle === "restore" && restoreSessionId) {
       if (supportsSessionResume(chat)) {
         this.setStatus(chat, "starting", "Resuming ACP session");
         session = await chat.peer.call(
           "session/resume",
-          { sessionId: restoreSessionId, cwd: chat.cwd, additionalDirectories, mcpServers: [] },
+          { sessionId: restoreSessionId, cwd: chat.cwd, additionalDirectories, mcpServers },
           { timeoutMs: 60000 },
         );
       } else if (supportsSessionLoad(chat)) {
         this.setStatus(chat, "starting", "Loading ACP session");
         session = await chat.peer.call(
           "session/load",
-          { sessionId: restoreSessionId, cwd: chat.cwd, additionalDirectories, mcpServers: [] },
+          { sessionId: restoreSessionId, cwd: chat.cwd, additionalDirectories, mcpServers },
           { timeoutMs: 60000 },
         );
       } else {
@@ -1059,7 +1074,7 @@ class HubDaemon {
       this.setStatus(chat, "starting", "Creating ACP session");
       session = await chat.peer.call(
         "session/new",
-        { cwd: chat.cwd, mcpServers: [] },
+        { cwd: chat.cwd, mcpServers },
         { timeoutMs: 60000 },
       );
     }
@@ -2186,6 +2201,7 @@ class HubDaemon {
       plan: null,
       queued: 0,
       authMethods: [],
+      mcpServers: [],
       active: false,
       source: record.source || "local",
     };
@@ -2217,6 +2233,7 @@ class HubDaemon {
       plan: chat.plan || null,
       queued: chat.promptQueue?.length || 0,
       authMethods: chat.authMethods || [],
+      mcpServers: chat.mcpServers || [],
       active: true,
       source: "active",
     };
@@ -2826,6 +2843,11 @@ class PopupUi {
         }
         if (line.startsWith("/auth ")) {
           await this.authenticateCurrentChat(line.slice(6).trim());
+          continue;
+        }
+        if (line === "/mcp") {
+          if (this.showMcpPanel()) continue;
+          this.printMcpServers();
           continue;
         }
         if (line.startsWith("/allow")) {
@@ -4861,6 +4883,7 @@ class PopupUi {
       modelLabel,
       this.composerContextLabel(),
       this.composerQueueLabel(),
+      this.composerMcpLabel(),
       chatAccessLabel(chat),
       displayPath(chat.cwd || this.cwd),
       this.composerRootsLabel(chat),
@@ -4874,6 +4897,11 @@ class PopupUi {
   composerQueueLabel() {
     const pending = this.currentChat?.queued || 0;
     return pending ? `${pending} queued` : "";
+  }
+
+  composerMcpLabel() {
+    const count = this.currentChat?.mcpServers?.length || 0;
+    return count ? `+${count} mcp` : "";
   }
 
   composerAttachmentLabel() {
@@ -5658,6 +5686,24 @@ class PopupUi {
     } catch (error) {
       this.logLine(c("red", `Auth failed: ${error.message}`));
     }
+  }
+
+  showMcpPanel() {
+    const context = this.tmuxContext();
+    return this.showTmuxMenu("MCP Servers", buildMcpPanelItems(this.currentChat, context));
+  }
+
+  printMcpServers() {
+    const servers = this.currentChat?.mcpServers || [];
+    if (!servers.length) {
+      this.notify("no MCP servers configured for this chat");
+      return;
+    }
+    this.logLine(c("bold", "\nMCP servers"));
+    servers.forEach((server, index) => {
+      const target = server.url || server.command || "";
+      this.logLine(`${index + 1}. ${mcpServerLabel(server)} ${c("dim", target)}`);
+    });
   }
 
   setActivityMode(line) {
@@ -7261,6 +7307,81 @@ function planProgressLabel(chat) {
   return `${done}/${entries.length}`;
 }
 
+// Accept ACP `[{name,value}]` lists or ergonomic `{KEY: "value"}` objects.
+function normalizeKeyValueList(value) {
+  if (Array.isArray(value)) {
+    return value
+      .filter((entry) => entry && typeof entry.name === "string")
+      .map((entry) => ({ name: entry.name, value: String(entry.value ?? "") }));
+  }
+  if (value && typeof value === "object") {
+    return Object.entries(value).map(([name, val]) => ({ name, value: String(val ?? "") }));
+  }
+  return [];
+}
+
+function mcpCapabilityFlags(capabilities) {
+  const mcp = capabilities?.mcpCapabilities || {};
+  return { http: mcp.http === true, sse: mcp.sse === true };
+}
+
+function normalizeMcpServer(entry, caps) {
+  if (!entry || typeof entry !== "object") return null;
+  const name = typeof entry.name === "string" ? entry.name.trim() : "";
+  if (!name) return null;
+
+  const type = entry.type || (entry.url ? "http" : entry.command ? "stdio" : "");
+
+  if (type === "http" || type === "sse") {
+    if (!entry.url) return null;
+    if (type === "http" && !caps.http) return { skipped: name, reason: "http unsupported" };
+    if (type === "sse" && !caps.sse) return { skipped: name, reason: "sse unsupported" };
+    return {
+      server: { type, name, url: String(entry.url), headers: normalizeKeyValueList(entry.headers) },
+    };
+  }
+
+  // stdio transport is mandatory for every agent, so it never needs gating.
+  if (!entry.command) return null;
+  return {
+    server: {
+      name,
+      command: String(entry.command),
+      args: Array.isArray(entry.args) ? entry.args.map(String) : [],
+      env: normalizeKeyValueList(entry.env),
+    },
+  };
+}
+
+function resolveMcpServers(config, agent, capabilities) {
+  const caps = mcpCapabilityFlags(capabilities);
+  const raw = [
+    ...(Array.isArray(config?.mcpServers) ? config.mcpServers : []),
+    ...(Array.isArray(agent?.mcpServers) ? agent.mcpServers : []),
+  ];
+
+  const servers = [];
+  const skipped = [];
+  const seen = new Set();
+  for (const entry of raw) {
+    const result = normalizeMcpServer(entry, caps);
+    if (!result) continue;
+    if (result.skipped) {
+      skipped.push(result);
+      continue;
+    }
+    if (seen.has(result.server.name)) continue;
+    seen.add(result.server.name);
+    servers.push(result.server);
+  }
+  return { servers, skipped };
+}
+
+function mcpServerLabel(server) {
+  if (server.url) return `${server.name} (${server.type || "http"})`;
+  return `${server.name} (stdio)`;
+}
+
 function contentText(content) {
   if (!content) return "";
   if (typeof content === "string") return content;
@@ -7732,6 +7853,8 @@ function buildTmuxPanelView(panel, chat, context, cwd, extras = {}) {
       return { title: "ACP Plan", items: buildPlanPanelItems(chat, context) };
     case "auth":
       return { title: "ACP Authentication", items: buildAuthPanelItems(chat, context, cwd) };
+    case "mcp":
+      return { title: "MCP Servers", items: buildMcpPanelItems(chat, context) };
     case "activity":
       return { title: "Tool Activity", items: buildActivityPanelItems(context) };
     case "control":
@@ -7767,6 +7890,9 @@ function buildCommandCenterPanelItems(chat, context, cwd) {
     { label: "Plan", key: "P", command: tmuxPanelCommand(cwd, context, "plan", chat.id) },
     ...(chat.authMethods?.length
       ? [{ label: "Authenticate", key: "A", command: tmuxPanelCommand(cwd, context, "auth", chat.id) }]
+      : []),
+    ...(chat.mcpServers?.length
+      ? [{ label: "MCP servers", key: "i", command: tmuxPanelCommand(cwd, context, "mcp", chat.id) }]
       : []),
     { label: "Access / permissions", key: "a", command: tmuxPanelCommand(cwd, context, "access", chat.id) },
     { label: "Workspace roots", key: "w", command: tmuxPanelCommand(cwd, context, "roots", chat.id) },
@@ -8000,6 +8126,25 @@ function planMenuMarker(status) {
   if (status === "completed") return "[x]";
   if (status === "in_progress") return "[~]";
   return "[ ]";
+}
+
+function buildMcpPanelItems(chat, context) {
+  if (!chat) return [{ label: "No active ACP chat found for this pane", disabled: true }];
+
+  const servers = chat.mcpServers || [];
+  if (!servers.length) {
+    return [{ label: "No MCP servers configured for this chat", disabled: true }];
+  }
+
+  const items = [
+    { label: `MCP servers (${servers.length})`, disabled: true },
+    { separator: true },
+  ];
+  for (const server of servers) {
+    const target = server.url || server.command || "";
+    items.push({ label: `${mcpServerLabel(server)}  ${compactTmuxText(target, 48)}`, disabled: true });
+  }
+  return items;
 }
 
 function buildAuthPanelItems(chat, context, cwd) {

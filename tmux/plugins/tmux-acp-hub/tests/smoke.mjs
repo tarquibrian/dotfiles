@@ -105,6 +105,15 @@ await fs.writeFile(
           args: [FAKE_AGENT],
           env: { FAKE_REQUIRE_AUTH: "1" },
         },
+        fakemcp: {
+          label: "Fake MCP ACP",
+          command: process.execPath,
+          args: [FAKE_AGENT],
+          mcpServers: [
+            { name: "echo-mcp", command: "node", args: ["-e", "0"], env: {} },
+            { name: "gated-mcp", type: "http", url: "https://example.test/mcp", headers: {} },
+          ],
+        },
       },
     },
     null,
@@ -354,6 +363,16 @@ try {
   assert.equal(authResult.chat.status, "idle");
   assert.ok(authResult.chat.sessionId);
   await hub.call("close_chat", { chatId: authResult.chat.id });
+
+  // MCP servers: configured servers are passed to session/new. stdio is always
+  // supported; http is gated out because this adapter advertises no
+  // mcpCapabilities, so only the stdio server reaches the agent.
+  const mcpChat = await hub.call("new_chat", { provider: "fakemcp", cwd: projectPath });
+  assert.equal(mcpChat.status, "idle");
+  assert.equal(mcpChat.title, "mcp-ok:1");
+  assert.equal(mcpChat.mcpServers.length, 1);
+  assert.equal(mcpChat.mcpServers[0].name, "echo-mcp");
+  await hub.call("close_chat", { chatId: mcpChat.id });
 
   const secondChat = await hub.call("new_chat", { provider: "fake", cwd: projectPath });
   assert.notEqual(secondChat.id, chat.id);

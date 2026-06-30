@@ -81,8 +81,13 @@ async function handleMessage(message) {
     }
     currentSessionId = `fake-session-${process.pid}`;
     currentMode = "test";
+    const mcpServers = Array.isArray(message.params?.mcpServers) ? message.params.mcpServers : [];
+    const mcpEcho = mcpServers.some((server) => server.name === "echo-mcp")
+      ? { title: `mcp-ok:${mcpServers.length}` }
+      : {};
     respond(message.id, {
       sessionId: currentSessionId,
+      ...mcpEcho,
       modes: {
         currentModeId: currentMode,
         availableModes: [
