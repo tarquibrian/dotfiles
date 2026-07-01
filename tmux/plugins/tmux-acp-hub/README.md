@@ -5,8 +5,9 @@ Fresh ACP-based agent hub for tmux popups.
 ## Keys
 
 - `prefix+m`: minimize the open ACP popup or restore the most recently used
-  chat for the current project. If the project has no chats, ask before creating
-  one with the default provider.
+  chat for the current project. In a project with no chats it opens a native
+  menu (new chat here per provider, or jump to a chat open in another project);
+  when no chats exist anywhere it just creates one with the default provider.
 - `prefix+y`: open the native tmux ACP menu for the current project.
 - `prefix+M`: toggle the full popup ACP menu.
 - `prefix+9`: open Codex for the current project.
@@ -21,9 +22,11 @@ The old `tmux-agent-hub` directory is left installed as a rollback path. The ACP
 hub owns the active bindings while it is loaded from `tmux/conf.d/20-plugins.conf`.
 
 `prefix+m` opens an existing internal tmux workspace for the current project,
-named `acp-project-hash` by default. It never creates a chat silently: when no
-live or saved chat exists for the project, tmux asks for confirmation before
-creating one with the default provider. Those workspaces are hidden from the normal
+named `acp-project-hash` by default. When no live or saved chat exists for the
+project, a native tmux menu offers a new chat here (one entry per provider,
+default first) plus the most recent chats open in other projects so you can
+jump to one instead; only when the hub has no chats anywhere does it create a
+chat directly with the default provider. Those workspaces are hidden from the normal
 `prefix+s` session chooser, but inside the popup they behave like tmux:
 `prefix+m` detaches/minimizes, `prefix+9` selects or creates the Codex window
 for the current project, and `prefix+0` selects or creates the Claude window

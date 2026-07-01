@@ -8250,6 +8250,84 @@ async function runTmuxMenu(args) {
   }
 }
 
+// prefix+m lands here when the project has no live window and no saved chat.
+// With no chats anywhere the answer is plain "create" (workspace.sh proceeds
+// with the default provider, no prompt). Otherwise a native menu offers a new
+// chat here or jumping to one of the chats open in other projects.
+async function runTmuxToggleMenu(args) {
+  const config = await loadConfig();
+  const cwd = resolveProjectRoot(path.resolve(args.cwd || process.cwd()));
+  const context = {
+    session: typeof args.session === "string" ? args.session : "",
+    client: typeof args.client === "string" ? args.client : "",
+    pane: typeof args.pane === "string" ? args.pane : "",
+  };
+  context.client = tmuxPaneFormat(context.pane, "#{client_name}") || context.client;
+
+  const hub = await ensureDaemon();
+  const agents = (await hub.call("list_agents")).agents;
+  const chats = (await hub.call("list_chats", {})).chats;
+  hub.close();
+
+  // Truly empty hub, or headless (no tmux to draw a menu on): create directly.
+  if (!chats.length || !process.env.TMUX) {
+    process.stdout.write("create");
+    return;
+  }
+
+  const items = [];
+  const defaultAgent = config.defaultAgent || agents[0]?.id || "codex";
+
+  const localChats = chats
+    .filter((chat) => chat.cwd === cwd)
+    .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+  for (const chat of localChats.slice(0, 4)) {
+    const status = chat.active ? chat.status || "idle" : "saved";
+    items.push({
+      label: `Open here · ${chat.provider} ${status} · ${truncateText(cleanInline(chat.title || chat.id), 32)}`,
+      key: "",
+      command: tmuxRunWorkspace(cwd, context, chat.provider, chat.id, "open"),
+    });
+  }
+  if (localChats.length) items.push({ separator: true });
+
+  const orderedAgents = [...agents].sort(
+    (a, b) => Number(b.id === defaultAgent) - Number(a.id === defaultAgent),
+  );
+  orderedAgents.forEach((agent, index) => {
+    const suffix = agent.id === defaultAgent ? " · default" : "";
+    items.push({
+      label: `New ${agent.label || agent.id} chat here${suffix}`,
+      key: index < 9 ? String(index + 1) : "",
+      command: tmuxRunWorkspace(cwd, context, agent.id, "", "open"),
+    });
+  });
+
+  const remoteChats = chats
+    .filter((chat) => chat.cwd !== cwd)
+    .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")))
+    .slice(0, 12);
+  if (remoteChats.length) {
+    items.push({ separator: true });
+    for (const chat of remoteChats) {
+      const status = chat.active ? chat.status || "idle" : "saved";
+      items.push({
+        label: `${chat.projectName} · ${chat.provider} ${status} · ${truncateText(cleanInline(chat.title || chat.id), 28)}`,
+        key: "",
+        command: tmuxRunWorkspace(chat.cwd, context, chat.provider, chat.id, "open"),
+      });
+    }
+  }
+
+  const result = displayTmuxMenu(`ACP Hub: ${projectName(cwd)}`, items, context);
+  if (!result.ok) {
+    // Menu failed (odd tmux state): degrade to direct creation.
+    process.stdout.write("create");
+    return;
+  }
+  process.stdout.write("menu");
+}
+
 async function runTmuxPanel(args) {
   const cwd = resolveProjectRoot(path.resolve(args.cwd || process.cwd()));
   const context = {
@@ -9219,6 +9297,9 @@ async function main() {
       break;
     case "tmux-menu":
       await runTmuxMenu(args);
+      break;
+    case "tmux-toggle-menu":
+      await runTmuxToggleMenu(args);
       break;
     case "tmux-panel":
       await runTmuxPanel(args);

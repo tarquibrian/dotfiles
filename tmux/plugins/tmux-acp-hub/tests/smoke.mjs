@@ -402,6 +402,11 @@ try {
   const missingProjectChat = runHubCli(["project-chat", "--cwd", extraPath]);
   assert.equal(missingProjectChat.stdout.trim(), "");
 
+  // Without tmux the prefix+m toggle menu must degrade to direct creation
+  // (TMUX stripped so the test never draws a menu in the developer's session).
+  const headlessToggle = runHubCli(["tmux-toggle-menu", "--cwd", extraPath], { TMUX: "" });
+  assert.equal(headlessToggle.stdout.trim(), "create");
+
   const renamedSearch = await hub.call("list_chats", {
     provider: "fake",
     query: "Primary fake",
@@ -604,9 +609,9 @@ function startDaemon() {
   return child;
 }
 
-function runHubCli(args) {
+function runHubCli(args, extraEnv = {}) {
   const result = spawnSync(process.execPath, [HUB_BIN, ...args], {
-    env,
+    env: { ...env, ...extraEnv },
     encoding: "utf8",
   });
 

@@ -30,17 +30,15 @@ stored_project_chat() {
   "$(node_bin)" "$CURRENT_DIR/bin/acp-hub.mjs" project-chat --cwd "$PROJECT_PATH" 2>/dev/null || true
 }
 
-confirm_new_project_chat() {
-  project_name="$(basename "$PROJECT_PATH")"
-  provider_name="$(printf '%s' "$PROVIDER" | awk '{ print toupper(substr($0, 1, 1)) substr($0, 2) }')"
-  callback="sh $(shell_quote "$CURRENT_DIR/scripts/workspace.sh") $(shell_quote "$PROJECT_PATH") $(shell_quote "$CURRENT_SESSION") $(shell_quote "$TARGET_CLIENT") $(shell_quote "$TARGET_PANE") $(shell_quote "$PROVIDER") '' open"
-  prompt="No chats for ${project_name}. Create a ${provider_name} chat? (y/n)"
-
-  if [ -n "$TARGET_CLIENT" ]; then
-    tmux confirm-before -p "$prompt" -t "$TARGET_CLIENT" "run-shell \"$callback\""
-  else
-    tmux confirm-before -p "$prompt" "run-shell \"$callback\""
-  fi
+# Project with no chats: ask the hub what to do. "create" means no chats exist
+# anywhere (or no tmux to draw a menu), so a chat is created directly; any
+# other answer means a native menu was shown and took over the flow.
+toggle_menu_decision() {
+  "$(node_bin)" "$CURRENT_DIR/bin/acp-hub.mjs" tmux-toggle-menu \
+    --cwd "$PROJECT_PATH" \
+    --session "$CURRENT_SESSION" \
+    --client "$TARGET_CLIENT" \
+    --pane "$TARGET_PANE" 2>/dev/null || printf "create"
 }
 
 if [ "$ACTION" = "toggle" ]; then
@@ -61,8 +59,11 @@ if [ "$ACTION" = "toggle" ]; then
       CHAT_ID="${stored_chat#*|}"
       ACTION="open"
     else
-      confirm_new_project_chat
-      exit 0
+      decision="$(toggle_menu_decision)"
+      if [ "$decision" != "create" ]; then
+        exit 0
+      fi
+      ACTION="open"
     fi
   fi
 fi
