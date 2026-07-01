@@ -8445,6 +8445,36 @@ async function runStatus() {
   }
 }
 
+async function runProjectChat(args) {
+  const cwd = resolveProjectRoot(args.cwd || process.cwd());
+  const registry = await readJsonIfExists(REGISTRY_PATH);
+  const chats = Array.isArray(registry?.chats) ? registry.chats : [];
+  const currentIds = new Set(
+    (Array.isArray(registry?.current) ? registry.current : [])
+      .filter((entry) => entry?.chatId && entry?.cwd && path.resolve(entry.cwd) === cwd)
+      .map((entry) => entry.chatId),
+  );
+
+  const candidates = chats
+    .filter(
+      (chat) =>
+        chat?.id &&
+        chat?.provider &&
+        chat?.sessionId &&
+        chat?.cwd &&
+        path.resolve(chat.cwd) === cwd,
+    )
+    .sort((a, b) => {
+      const currentDifference = Number(currentIds.has(b.id)) - Number(currentIds.has(a.id));
+      if (currentDifference !== 0) return currentDifference;
+      return String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
+    });
+
+  if (candidates[0]) {
+    process.stdout.write(`${candidates[0].provider}|${candidates[0].id}`);
+  }
+}
+
 async function runStop() {
   const hub = await connectHub(1000);
   await hub.call("shutdown");
@@ -8744,6 +8774,9 @@ async function main() {
       break;
     case "status":
       await runStatus();
+      break;
+    case "project-chat":
+      await runProjectChat(args);
       break;
     case "tmux-menu":
       await runTmuxMenu(args);

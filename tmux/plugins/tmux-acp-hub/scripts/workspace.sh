@@ -26,6 +26,47 @@ PROJECT_PATH="$(project_root "$CURRENT_PATH")"
 SESSION="$(acp_session_name "$PROJECT_PATH")"
 [ -n "$PROVIDER" ] || PROVIDER="$(default_agent)"
 
+stored_project_chat() {
+  "$(node_bin)" "$CURRENT_DIR/bin/acp-hub.mjs" project-chat --cwd "$PROJECT_PATH" 2>/dev/null || true
+}
+
+confirm_new_project_chat() {
+  project_name="$(basename "$PROJECT_PATH")"
+  provider_name="$(printf '%s' "$PROVIDER" | awk '{ print toupper(substr($0, 1, 1)) substr($0, 2) }')"
+  callback="sh $(shell_quote "$CURRENT_DIR/scripts/workspace.sh") $(shell_quote "$PROJECT_PATH") $(shell_quote "$CURRENT_SESSION") $(shell_quote "$TARGET_CLIENT") $(shell_quote "$TARGET_PANE") $(shell_quote "$PROVIDER") '' open"
+  prompt="No chats for ${project_name}. Create a ${provider_name} chat? (y/n)"
+
+  if [ -n "$TARGET_CLIENT" ]; then
+    tmux confirm-before -p "$prompt" -t "$TARGET_CLIENT" "run-shell \"$callback\""
+  else
+    tmux confirm-before -p "$prompt" "run-shell \"$callback\""
+  fi
+}
+
+if [ "$ACTION" = "toggle" ]; then
+  if tmux has-session -t "$SESSION" 2>/dev/null; then
+    cleanup_workspace_windows "$SESSION"
+    existing_window_id="$(last_acp_window_for_project "$SESSION" "$PROJECT_PATH" 2>/dev/null || true)"
+    if [ -n "$existing_window_id" ]; then
+      set_workspace_metadata "$SESSION" "$PROJECT_PATH" "$TARGET_CLIENT" "$TARGET_PANE"
+      tmux select-window -t "$existing_window_id"
+      ACTION="toggle-existing"
+    fi
+  fi
+
+  if [ "$ACTION" = "toggle" ]; then
+    stored_chat="$(stored_project_chat)"
+    if [ -n "$stored_chat" ]; then
+      PROVIDER="${stored_chat%%|*}"
+      CHAT_ID="${stored_chat#*|}"
+      ACTION="open"
+    else
+      confirm_new_project_chat
+      exit 0
+    fi
+  fi
+fi
+
 window_name() {
   base_name="$(canonical_acp_window_name "$PROJECT_PATH" "$PROVIDER" "$CHAT_ID" "$ACTION")"
 
@@ -57,6 +98,10 @@ window_command() {
 }
 
 ensure_workspace() {
+  if [ "$ACTION" = "toggle-existing" ]; then
+    return
+  fi
+
   if tmux has-session -t "$SESSION" 2>/dev/null; then
     cleanup_workspace_windows "$SESSION"
   fi
@@ -79,6 +124,9 @@ ensure_workspace() {
     window_id="$(tmux new-window -d -P -F "#{window_id}" -t "$SESSION:" -n "$name" -c "$PROJECT_PATH" "$cmd")"
   else
     window_id="$(window_id_for "$SESSION" "$name")"
+    if window_is_dead "$window_id"; then
+      tmux respawn-window -k -t "$window_id" -c "$PROJECT_PATH" "$cmd"
+    fi
   fi
 
   set_workspace_metadata "$SESSION" "$PROJECT_PATH" "$TARGET_CLIENT" "$TARGET_PANE"

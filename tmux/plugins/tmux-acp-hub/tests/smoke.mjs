@@ -396,6 +396,12 @@ try {
   assert.equal(currentAgain.id, chat.id);
   assert.equal(currentAgain.title, "Primary fake chat");
 
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const selectedProjectChat = runHubCli(["project-chat", "--cwd", projectPath]);
+  assert.equal(selectedProjectChat.stdout.trim(), `fake|${chat.id}`);
+  const missingProjectChat = runHubCli(["project-chat", "--cwd", extraPath]);
+  assert.equal(missingProjectChat.stdout.trim(), "");
+
   const renamedSearch = await hub.call("list_chats", {
     provider: "fake",
     query: "Primary fake",
@@ -609,6 +615,7 @@ function runHubCli(args) {
     0,
     `command failed: ${[HUB_BIN, ...args].join(" ")}\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
   );
+  return result;
 }
 
 function renderMarkdown(input) {

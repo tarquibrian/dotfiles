@@ -66,6 +66,10 @@ window_id_for() {
   tmux list-windows -t "$1" -F "#{window_id} #{window_name}" 2>/dev/null | awk -v name="$2" '$2 == name { print $1; exit }'
 }
 
+window_is_dead() {
+  [ "$(tmux display-message -p -t "$1" "#{pane_dead}" 2>/dev/null || true)" = "1" ]
+}
+
 current_acp_window_for() {
   current_session="$1"
   current_project_path="$2"
@@ -83,6 +87,32 @@ current_acp_window_for() {
       }
       END {
         if (best != "") print best
+      }
+    '
+}
+
+last_acp_window_for_project() {
+  current_session="$1"
+  current_project_path="$2"
+
+  tmux has-session -t "$current_session" 2>/dev/null || return 1
+  tmux list-windows -t "$current_session" -F "#{window_active}|#{@acp_hub_project_path}|#{@acp_hub_action}|#{pane_dead}|#{@acp_hub_updated_at}|#{window_activity}|#{window_id}" 2>/dev/null |
+    awk -F "|" -v project="$current_project_path" '
+      $2 == project && $3 != "menu" && $4 != "1" {
+        if ($1 == "1") {
+          print $7
+          selected = 1
+          exit
+        }
+
+        score = $5 != "" ? $5 : sprintf("%020d", $6)
+        if (best == "" || score > best_score) {
+          best = $7
+          best_score = score
+        }
+      }
+      END {
+        if (!selected && best != "") print best
       }
     '
 }
