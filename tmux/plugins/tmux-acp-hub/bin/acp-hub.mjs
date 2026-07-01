@@ -2633,14 +2633,54 @@ class PopupUi {
     this.logLine("/exit               close popup client");
   }
 
+  providerLabelFor(provider) {
+    return compactProviderLabel(this.config.agents?.[provider]?.label || provider);
+  }
+
   async openProvider(provider, cwd) {
-    const result = await this.hub.call("ensure_chat", { provider, cwd });
+    const result = await this.withStartupIndicator(
+      () => this.hub.call("ensure_chat", { provider, cwd }),
+      this.providerLabelFor(provider),
+    );
     return this.openChat(result.id);
   }
 
   async newProvider(provider, cwd) {
-    const result = await this.hub.call("new_chat", { provider, cwd });
+    const result = await this.withStartupIndicator(
+      () => this.hub.call("new_chat", { provider, cwd }),
+      this.providerLabelFor(provider),
+    );
     return this.openChat(result.id);
+  }
+
+  async withStartupIndicator(fn, label = "") {
+    const promise = Promise.resolve().then(fn);
+    if (!process.stdout.isTTY) return promise;
+
+    const target = label ? `Connecting to ${c("bold", label)}…` : "Connecting…";
+    let shown = false;
+    let frame = 0;
+    const render = () => {
+      shown = true;
+      const glyph = COMPOSER_SPINNER_FRAMES[frame++ % COMPOSER_SPINNER_FRAMES.length];
+      readlineTerminal.cursorTo(process.stdout, 0, 0);
+      readlineTerminal.clearScreenDown(process.stdout);
+      process.stdout.write(`\n  ${c("cyan", glyph)} ${target}\n`);
+    };
+    // Only surface the indicator when the call is actually slow (adapter spawn),
+    // so fast already-running chats don't flash a connecting line.
+    const delay = setTimeout(render, 150);
+    const timer = setInterval(() => {
+      if (shown) render();
+    }, COMPOSER_SPINNER_INTERVAL_MS);
+    timer.unref?.();
+
+    try {
+      return await promise;
+    } finally {
+      clearTimeout(delay);
+      clearInterval(timer);
+    }
   }
 
   async openChat(chatId) {
@@ -2648,7 +2688,9 @@ class PopupUi {
       await this.hub.call("unsubscribe", { chatId: this.currentChat.id }).catch(() => {});
     }
 
-    const result = await this.hub.call("subscribe", { chatId });
+    const result = await this.withStartupIndicator(() =>
+      this.hub.call("subscribe", { chatId }),
+    );
     this.currentChat = result.chat;
     this.pendingPermission = null;
     this.syncTmuxWindow(this.currentChat, { force: true });
