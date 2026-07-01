@@ -231,7 +231,11 @@ attachments. Set `ACP_HUB_PINNED_INPUT=0` to use the inline raw prompt,
 
 The popup is only a client. A background daemon keeps ACP agent processes alive
 through `~/.cache/tmux-acp-hub/hub.sock`, so closing the popup does not kill the
-chat. A permission request raised while the popup is closed stays pending instead
+chat. The daemon also owns tmux window metadata (`@acp_hub_status` and friends):
+it re-syncs the matching window on every chat change, so status glyphs in the
+status bar and the `prefix+s` switcher stay fresh even when no popup is
+attached — a chat left responding with the popup closed no longer shows a
+frozen status. A permission request raised while the popup is closed stays pending instead
 of being auto-cancelled: the chat status shows `permission` (visible in tmux
 window badges and the `prefix+s` switcher), and reopening the popup re-surfaces
 the request so you can still answer it. Unanswered requests cancel after a

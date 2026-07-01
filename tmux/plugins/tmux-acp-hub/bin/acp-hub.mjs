@@ -616,6 +616,7 @@ class HubDaemon {
     this.registryTimer = null;
     this.latestState = null;
     this.stateDirty = false;
+    this.tmuxSyncTimers = new Map();
   }
 
   async start() {
@@ -2082,6 +2083,7 @@ class HubDaemon {
     chat.statusDetail = detail || "";
     chat.updatedAt = nowIso();
     this.persistState();
+    this.scheduleTmuxSync(chat);
 
     if (!options.quiet) {
       this.broadcast(chat, {
@@ -2119,10 +2121,44 @@ class HubDaemon {
   }
 
   broadcast(chat, event) {
+    this.scheduleTmuxSync(chat);
     for (const client of this.clients) {
       if (!client.subscriptions.has(chat.id)) continue;
       client.conn.send({ type: "event", ...event });
     }
+  }
+
+  // The daemon owns ongoing tmux window metadata: it sees every chat change
+  // whether or not a popup is attached, so status glyphs in the status bar and
+  // the prefix+s switcher no longer freeze when the popup closes mid-turn.
+  // Trailing-edge throttle per chat; the window is found by @acp_hub_chat_id
+  // (seeded by the popup when the chat is first opened).
+  scheduleTmuxSync(chat) {
+    if (!process.env.TMUX || !chat?.id) return;
+    if (this.tmuxSyncTimers.has(chat.id)) return;
+
+    const timer = setTimeout(() => {
+      this.tmuxSyncTimers.delete(chat.id);
+      this.syncTmuxWindowForChat(chat.id).catch(() => {});
+    }, 500);
+    timer.unref?.();
+    this.tmuxSyncTimers.set(chat.id, timer);
+  }
+
+  async syncTmuxWindowForChat(chatId) {
+    const windowId = await findTmuxWindowForChat(chatId);
+    if (!windowId) return;
+
+    const chat = this.chats.get(chatId);
+    const summary = chat ? this.chatSummary(chat) : this.registryRecordSummary(chatId);
+    if (!summary) return;
+
+    setTmuxWindowOptions(tmuxWindowOptionValues(summary), windowId);
+  }
+
+  registryRecordSummary(chatId) {
+    const record = this.registry.get(chatId);
+    return record ? this.recordSummary(record) : null;
   }
 
   chatSummaries(filters = {}) {
@@ -2286,6 +2322,9 @@ class HubDaemon {
       this.registryTimer = null;
       this.writeRegistryNow();
     }
+
+    for (const timer of this.tmuxSyncTimers.values()) clearTimeout(timer);
+    this.tmuxSyncTimers.clear();
 
     try {
       fs.writeFileSync(STATE_PATH, `${JSON.stringify(this.buildState(), null, 2)}\n`, "utf8");
@@ -5857,7 +5896,6 @@ class PopupUi {
 
     if (message.type === "chat_state" && message.chat?.id === this.currentChat?.id) {
       this.currentChat = message.chat;
-      this.syncTmuxWindow(this.currentChat, { force: true });
       this.refreshRawInputPrompt({ render: false });
       if (isSettledChatStatus(this.currentChat.status)) {
         this.flushChunkBuffer({ force: true });
@@ -5869,9 +5907,6 @@ class PopupUi {
     if (message.type === "chat_event" && message.chatId === this.currentChat?.id) {
       this.currentChat = message.chat || this.currentChat;
       this.refreshRawInputPrompt({ render: false });
-      this.syncTmuxWindow(this.currentChat, {
-        force: !["agent_chunk", "thought_chunk"].includes(message.event?.type),
-      });
       this.renderEvent(message.event);
     }
   }
@@ -5909,6 +5944,9 @@ class PopupUi {
     this.composerSpinnerTimer = null;
   }
 
+  // Seeds/refreshes the current window's metadata on direct user actions
+  // (open, rename, mode change). Ongoing status updates are owned by the
+  // daemon, which keeps windows fresh even when no popup is attached.
   syncTmuxWindow(chat, options = {}) {
     if (!chat || !process.env.TMUX) return;
 
@@ -5916,41 +5954,7 @@ class PopupUi {
     if (!options.force && now - this.lastTmuxMetadataAt < 750) return;
     this.lastTmuxMetadataAt = now;
 
-    const values = {
-      "@acp_hub_provider": chat.provider || "",
-      "@acp_hub_provider_label": chat.providerLabel || chat.provider || "",
-      "@acp_hub_provider_short": compactProviderLabel(chat.providerLabel || chat.provider || ""),
-      "@acp_hub_chat_id": chat.id || "",
-      "@acp_hub_session_id": chat.sessionId || "",
-      "@acp_hub_project_path": chat.cwd || "",
-      "@acp_hub_project_name": chat.projectName || projectName(chat.cwd || ""),
-      "@acp_hub_status": chat.status || "",
-      "@acp_hub_status_glyph": statusGlyph(chat.status),
-      "@acp_hub_status_detail": compactTmuxText(chat.statusDetail || ""),
-      "@acp_hub_mode": chat.mode || "",
-      "@acp_hub_model": compactTmuxText(chat.model || chatModel(chat) || ""),
-      "@acp_hub_effort": compactTmuxText(chat.effort || chatEffort(chat) || ""),
-      "@acp_hub_plan": planProgressLabel(chat),
-      "@acp_hub_title": compactTmuxText(chat.title || chat.id || ""),
-      "@acp_hub_active": chat.active ? "live" : "stored",
-      "@acp_hub_updated_at": chat.updatedAt || "",
-    };
-
-    // One async tmux invocation with ';'-chained commands: 18 sequential
-    // spawnSync calls here blocked the event loop during streaming.
-    const args = [];
-    for (const [key, value] of Object.entries(values)) {
-      if (args.length) args.push(";");
-      args.push("set-window-option", "-q", key, String(value));
-    }
-
-    try {
-      const child = spawn("tmux", args, { stdio: "ignore" });
-      child.on("error", () => {});
-      child.unref?.();
-    } catch {
-      // Best effort: tmux metadata sync must never break the UI.
-    }
+    setTmuxWindowOptions(tmuxWindowOptionValues(chat));
   }
 
   renderEvent(event, options = {}) {
@@ -9099,6 +9103,87 @@ function tmuxPaneFormat(pane, format) {
   });
   if (result.error || result.status !== 0) return "";
   return String(result.stdout || "").trim();
+}
+
+// Window metadata rendered by the status bar, the prefix+s switcher, and the
+// workspace scripts. Takes a chat summary (daemon and popup share the shape).
+function tmuxWindowOptionValues(chat) {
+  return {
+    "@acp_hub_provider": chat.provider || "",
+    "@acp_hub_provider_label": chat.providerLabel || chat.provider || "",
+    "@acp_hub_provider_short": compactProviderLabel(chat.providerLabel || chat.provider || ""),
+    "@acp_hub_chat_id": chat.id || "",
+    "@acp_hub_session_id": chat.sessionId || "",
+    "@acp_hub_project_path": chat.cwd || "",
+    "@acp_hub_project_name": chat.projectName || projectName(chat.cwd || ""),
+    "@acp_hub_status": chat.status || "",
+    "@acp_hub_status_glyph": statusGlyph(chat.status),
+    "@acp_hub_status_detail": compactTmuxText(chat.statusDetail || ""),
+    "@acp_hub_mode": chat.mode || "",
+    "@acp_hub_model": compactTmuxText(chat.model || chatModel(chat) || ""),
+    "@acp_hub_effort": compactTmuxText(chat.effort || chatEffort(chat) || ""),
+    "@acp_hub_plan": planProgressLabel(chat),
+    "@acp_hub_title": compactTmuxText(chat.title || chat.id || ""),
+    "@acp_hub_active": chat.active ? "live" : "stored",
+    "@acp_hub_updated_at": chat.updatedAt || "",
+  };
+}
+
+// One async tmux invocation with ';'-chained commands: sequential spawnSync
+// calls per option blocked the event loop during streaming. `target` optional
+// (defaults to the caller's current window).
+function setTmuxWindowOptions(values, target = "") {
+  const args = [];
+  for (const [key, value] of Object.entries(values)) {
+    if (args.length) args.push(";");
+    args.push("set-window-option", "-q");
+    if (target) args.push("-t", target);
+    args.push(key, String(value));
+  }
+
+  try {
+    const child = spawn("tmux", args, { stdio: "ignore" });
+    child.on("error", () => {});
+    child.unref?.();
+  } catch {
+    // Best effort: tmux metadata sync must never break the hub.
+  }
+}
+
+// Resolves the tmux window carrying @acp_hub_chat_id == chatId, if any.
+function findTmuxWindowForChat(chatId) {
+  return new Promise((resolve) => {
+    if (!chatId) {
+      resolve("");
+      return;
+    }
+
+    let output = "";
+    let child;
+    try {
+      child = spawn("tmux", ["list-windows", "-a", "-F", "#{window_id}\t#{@acp_hub_chat_id}"], {
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+    } catch {
+      resolve("");
+      return;
+    }
+
+    child.on("error", () => resolve(""));
+    child.stdout.on("data", (chunk) => {
+      output += chunk;
+    });
+    child.on("close", () => {
+      for (const line of output.split("\n")) {
+        const [windowId, id] = line.split("\t");
+        if (id === chatId && windowId) {
+          resolve(windowId);
+          return;
+        }
+      }
+      resolve("");
+    });
+  });
 }
 
 function syncTmuxChatMetadata(context, chat) {
