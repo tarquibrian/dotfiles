@@ -4102,9 +4102,10 @@ class PopupUi {
         }
         if (session.pinned) {
           if (this.shouldEchoSubmittedInput(text)) {
-            const output = `${this.formatSubmittedInput(text)}\n`;
+            const output = `\n${this.formatSubmittedInput(text)}\n`;
             this.recordTranscriptOutput(output);
             process.stdout.write(output);
+            this.pendingResponseBreak = true;
           }
         } else {
           const output = `${session.prompt}${text}\n`;
@@ -5005,8 +5006,15 @@ class PopupUi {
   formatSubmittedBlock(text) {
     return String(text || "")
       .split("\n")
-      .map((line, index) => `${c("cyan", index === 0 ? ">" : "|")} ${line}`)
+      .map((line, index) => `${c("cyan", c("bold", index === 0 ? "❯" : "│"))} ${c("bold", line)}`)
       .join("\n");
+  }
+
+  renderUserTurn(text) {
+    // A blank line before the user turn separates it from the previous response;
+    // the pending break inserts a gap before the next response starts.
+    this.logLine(`\n${this.formatSubmittedBlock(cleanInline(text))}`);
+    this.pendingResponseBreak = true;
   }
 
   rawInputViewport(session, maxWidth) {
@@ -5544,7 +5552,7 @@ class PopupUi {
         if (!options.replay && this.showInternalEvents) this.logLine(c("dim", `[adapter] ${event.text}`));
         break;
       case "user":
-        if (options.replay) this.logLine(`${c("cyan", ">")} ${event.text}`);
+        if (options.replay) this.renderUserTurn(event.text);
         break;
       case "agent_chunk":
         this.closeActivityBlock();
@@ -5573,6 +5581,7 @@ class PopupUi {
         this.closeActivityBlock();
         this.pendingResponseBreak = false;
         this.lastStreamEventKey = "";
+        this.markdownFence = false;
         if (this.showInternalEvents || event.stopReason === "cancelled") {
           this.logLine(c("dim", `\n[done] ${event.stopReason}`));
         }
@@ -5621,14 +5630,25 @@ class PopupUi {
 
   ensureStreamBoundary(type, messageId) {
     const key = `${type}:${messageId || ""}`;
-    if (this.lastStreamEventKey && this.lastStreamEventKey !== key && this.chunkBuffer) {
-      if (!/\n\s*$/.test(this.chunkBuffer)) this.chunkBuffer += "\n\n";
-      this.flushChunkBuffer();
+    if (this.lastStreamEventKey && this.lastStreamEventKey !== key) {
+      if (this.chunkBuffer) {
+        if (!/\n\s*$/.test(this.chunkBuffer)) this.chunkBuffer += "\n\n";
+        this.flushChunkBuffer();
+      }
+      // A new message stream starts fresh: don't let an unclosed code fence from
+      // the previous message leak in and render everything after it raw.
+      this.markdownFence = false;
     }
     this.lastStreamEventKey = key;
   }
 
   renderToolEvent(event, options = {}) {
+    // A tool interrupts the agent's text run. Flush the buffered text first (so a
+    // pending code block renders), then close any open code fence so a leftover
+    // ``` doesn't render the following text (e.g. a results table) raw.
+    this.flushChunkBuffer({ force: true });
+    this.markdownFence = false;
+
     const status = event.status || "pending";
     const title = event.title || event.toolCallId || "tool";
     const kind = event.kind || "";
