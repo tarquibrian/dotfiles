@@ -6437,21 +6437,40 @@ function isMarkdownTableSeparator(line) {
 }
 
 function hasPendingMarkdownTable(text) {
-  const lines = String(text || "").split("\n");
-  if (lines.at(-1) === "") lines.pop();
-  if (!lines.length) return false;
+  const raw = String(text || "");
+  const endsWithNewline = /\n$/.test(raw);
+  const segments = raw.split("\n");
+  // The trailing segment is a partial (un-terminated) line while streaming.
+  const partial = endsWithNewline ? "" : segments[segments.length - 1] || "";
+  // Only fully newline-terminated lines are "complete"; detect table structure
+  // on those so a partial line (e.g. a separator or row mid-arrival) never lets
+  // the header flush ahead of the rest and render raw.
+  const lines = segments.slice(0, segments.length - 1);
+  while (lines.length && lines[lines.length - 1] === "") lines.pop();
+  if (!lines.length && !partial) return false;
 
   const last = lines.length - 1;
-  if (isMarkdownTableRow(lines[last]) && (last === 0 || !isMarkdownTableSeparator(lines[last]))) {
+
+  // A complete table row that isn't a separator and isn't already opening a
+  // known table start: a header whose separator/rows may still be streaming.
+  if (last >= 0 && isMarkdownTableRow(lines[last]) && !isMarkdownTableSeparator(lines[last])) {
     if (last === 0 || !isMarkdownTableStart(lines, last - 1)) return true;
   }
 
+  // A completed table start (header + separator) followed only by rows: more
+  // rows may still stream in.
   for (let index = 0; index < lines.length; index += 1) {
     if (!isMarkdownTableStart(lines, index)) continue;
-
     let cursor = index + 2;
     while (cursor < lines.length && isMarkdownTableRow(lines[cursor])) cursor += 1;
     if (cursor === lines.length) return true;
+  }
+
+  // The buffer ends mid-line with a pipe-ish partial right after a table row or
+  // separator: a separator or the next row is still arriving.
+  if (partial && /\|/.test(partial) && last >= 0 &&
+    (isMarkdownTableRow(lines[last]) || isMarkdownTableSeparator(lines[last]))) {
+    return true;
   }
 
   return false;
@@ -8747,7 +8766,14 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error(error.stack || error.message || String(error));
-  process.exitCode = 1;
-});
+const invokedDirectly =
+  process.argv[1] && path.resolve(process.argv[1]) === SCRIPT_PATH;
+
+if (invokedDirectly) {
+  main().catch((error) => {
+    console.error(error.stack || error.message || String(error));
+    process.exitCode = 1;
+  });
+}
+
+export { PopupUi, renderMarkdownTable, hasPendingMarkdownTable };

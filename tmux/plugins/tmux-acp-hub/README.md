@@ -327,4 +327,9 @@ Then reopen with `prefix+m` or a provider key.
 
 ```sh
 node ~/.config/tmux/plugins/tmux-acp-hub/tests/smoke.mjs
+node ~/.config/tmux/plugins/tmux-acp-hub/tests/render-stream.mjs
 ```
+
+`smoke.mjs` drives the daemon protocol against a fake ACP agent; `render-stream.mjs`
+feeds a Markdown table through the chat renderer in small chunks to guard against
+streamed tables rendering raw.
