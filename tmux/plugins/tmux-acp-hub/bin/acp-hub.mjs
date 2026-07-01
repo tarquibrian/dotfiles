@@ -78,6 +78,8 @@ const colors = process.stdout.isTTY
       green: "\x1b[32m",
       yellow: "\x1b[33m",
       red: "\x1b[31m",
+      magenta: "\x1b[35m",
+      blue: "\x1b[34m",
       inputBg: "\x1b[48;5;236m",
       inputMuted: "\x1b[38;5;245m\x1b[48;5;236m",
     }
@@ -91,6 +93,8 @@ const colors = process.stdout.isTTY
       green: "",
       yellow: "",
       red: "",
+      magenta: "",
+      blue: "",
       inputBg: "",
       inputMuted: "",
     };
@@ -2600,14 +2604,14 @@ class PopupUi {
       this.logLine(c("bold", group));
 
       for (const chat of groupChats) {
-        const active = chat.active ? c("green", "live") : c("dim", "stored");
-        const title = truncateText(cleanInline(chat.title || chat.id), 78);
-        const details = [chat.mode ? `mode=${chat.mode}` : "", chatConfigLabel(chat)].filter(Boolean).join(" ");
+        const stored = chat.active ? "" : c("dim", " · stored");
+        const title = truncateText(cleanInline(chat.title || chat.id), 60);
+        const meta = [chat.mode, chatConfigLabel(chat)].filter(Boolean).join(" · ");
         this.logLine(
-          `  c${index}. ${chat.provider} ${statusBadge(chat.status)} ${active} ${title} ${c(
-            "dim",
-            `${shortSession(chat.sessionId)}${details ? ` ${details}` : ""}`,
-          )}`,
+          `  ${c("dim", `c${index}`)}  ${statusIndicator(chat.status)}  ${coloredProviderLabel(chat)}  ${c(
+            "bold",
+            title,
+          )}${stored}${meta ? `  ${c("dim", meta)}` : ""}`,
         );
         index += 1;
       }
@@ -2701,11 +2705,13 @@ class PopupUi {
   }
 
   printChatTitle(chat) {
-    const mode = chat.mode ? ` mode=${chat.mode}` : "";
+    const mode = chat.mode ? c("dim", ` · ${chat.mode}`) : "";
+    const title =
+      chat.title && chat.title !== chat.id ? `  ${c("bold", cleanInline(chat.title))}` : "";
     this.logLine(
-      `${c("bold", `${compactProviderLabel(chat.providerLabel || chat.provider)} :: ${chat.projectName}`)} ${statusBadge(
+      `${coloredProviderLabel(chat)} ${c("dim", "::")} ${c("bold", chat.projectName)}  ${statusIndicator(
         chat.status,
-      )}${c("dim", mode)}`,
+      )}${mode}${title}`,
       { recordTranscript: false },
     );
     if (this.showInternalEvents) this.logLine(c("dim", chat.cwd), { recordTranscript: false });
@@ -4852,7 +4858,7 @@ class PopupUi {
 
   composerStatusLabel(status) {
     if (normalizeToken(status) === "permission") return "";
-    if (!isActiveChatStatus(status)) return status || "idle";
+    if (!isActiveChatStatus(status)) return `${statusGlyph(status)} ${status || "idle"}`;
     const frame = COMPOSER_SPINNER_FRAMES[this.composerSpinnerFrame % COMPOSER_SPINNER_FRAMES.length];
     return `${frame} ${status}`;
   }
@@ -5792,6 +5798,31 @@ function statusGlyph(status) {
     default:
       return "•";
   }
+}
+
+function statusColorName(status) {
+  switch (status) {
+    case "idle":
+    case "responding":
+      return "green";
+    case "error":
+      return "red";
+    case "permission":
+    case "auth":
+    case "planning":
+    case "working":
+    case "thinking":
+    case "cancelling":
+      return "yellow";
+    case "starting":
+      return "cyan";
+    default:
+      return "dim";
+  }
+}
+
+function statusIndicator(status) {
+  return c(statusColorName(status), `${statusGlyph(status)} ${status || "idle"}`);
 }
 
 function statusBadge(status) {
@@ -6737,6 +6768,19 @@ function compactProviderLabel(value) {
   if (!label) return "Agent";
   if (/^[a-z][a-z0-9_-]*$/.test(label)) return label[0].toUpperCase() + label.slice(1);
   return label;
+}
+
+function providerColorName(provider) {
+  const id = String(provider || "").toLowerCase();
+  if (id.includes("claude")) return "magenta";
+  if (id.includes("codex")) return "cyan";
+  if (id.includes("gemini")) return "blue";
+  return "blue";
+}
+
+function coloredProviderLabel(chat) {
+  const label = compactProviderLabel(chat.providerLabel || chat.provider || "Agent");
+  return c(providerColorName(chat.provider), label);
 }
 
 function chatEffort(chat) {

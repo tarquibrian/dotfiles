@@ -239,7 +239,8 @@ set_workspace_metadata() {
 
   # Inside the ACP workspace, show readable chat labels in the status bar
   # (glyph + provider + renameable title) instead of the canonical window name.
-  acp_window_status_format=" #{?#{@acp_hub_status_glyph},#{@acp_hub_status_glyph} ,}#{?#{@acp_hub_provider_short},#{@acp_hub_provider_short} ,}#{?#{@acp_hub_title},#{@acp_hub_title},#W} "
+  acp_provider_style="#{?#{==:#{@acp_hub_provider},claude},#[fg=colour170],#{?#{==:#{@acp_hub_provider},codex},#[fg=colour43],#[fg=colour39]}}"
+  acp_window_status_format=" #{?#{@acp_hub_status_glyph},#{@acp_hub_status_glyph} ,}#{?#{@acp_hub_provider_short},$acp_provider_style#{@acp_hub_provider_short}#[default] ,}#{?#{@acp_hub_title},#{@acp_hub_title},#W} "
   tmux set-option -t "$session" -q window-status-format "$acp_window_status_format"
   tmux set-option -t "$session" -q window-status-current-format "$acp_window_status_format"
   tmux set-option -t "$session" -q window-status-separator ""
