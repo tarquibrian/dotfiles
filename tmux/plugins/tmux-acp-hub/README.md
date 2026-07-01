@@ -141,8 +141,13 @@ Agent responses are rendered with a small terminal Markdown renderer. It handles
 headings, inline code, bold/italic text, links, images, blockquotes, lists,
 checklists, fenced code blocks, horizontal rules, and streamed Markdown tables.
 Tables are rendered without pipes, with aligned width-aware columns and
-continuous separators. It is not a full CommonMark parser; unsupported Markdown
-falls back to readable plain text.
+continuous separators. While the pinned composer is active, streamed tables
+render progressively: the header appears as soon as its separator arrives, each
+body row is painted the moment its line completes, and the block is re-painted
+in place when a wider row changes the column widths. Width math is
+display-aware, so CJK text and emoji keep tables and wrapped lines aligned. It
+is not a full CommonMark parser; unsupported Markdown falls back to readable
+plain text.
 
 ACP session config uses the standard `session/set_config_option` and
 `session/set_mode` methods when the adapter implements them. Use `/config` to
@@ -194,8 +199,15 @@ composer with pending attachments to send them; press Backspace on an empty
 composer to remove the last pending attachment. Very large pasted text blocks
 are stored as temporary text-file attachments under the hub cache so the input
 stays usable; normal-sized multiline pastes remain editable in the composer.
+The transcript scrolls above the composer and keeps the last 4000 lines in an
+internal buffer: `PgUp`/`PgDn` scroll through that history without leaving the
+input, the divider shows a `[SCROLL]` badge (with a `+N new` counter when output
+arrives while scrolled), and `Esc` or submitting a prompt jumps back to the live
+tail. Long lines are soft-wrapped to the popup width, so resizes and repaints
+re-flow instead of truncating. `Ctrl+L` redraws the whole screen from the
+buffer.
 The editor supports left/right cursor movement, Home/End or `Ctrl+A`/`Ctrl+E`,
-`Ctrl+U`, `Ctrl+K`, `Ctrl+W`, `Ctrl+Y`, `Ctrl+L`, `Alt+B`, `Alt+F`, Up/Down
+`Ctrl+U`, `Ctrl+K`, `Ctrl+W`, `Ctrl+Y`, `Alt+B`, `Alt+F`, Up/Down
 history, `Ctrl+R` reverse history search, slash-command hints, `@file` hints,
 and Tab completion for slash commands or project file mentions. Input history
 is persisted locally for future popups. Drafts are persisted per chat while
@@ -332,8 +344,12 @@ Then reopen with `prefix+m` or a provider key.
 ```sh
 node ~/.config/tmux/plugins/tmux-acp-hub/tests/smoke.mjs
 node ~/.config/tmux/plugins/tmux-acp-hub/tests/render-stream.mjs
+node ~/.config/tmux/plugins/tmux-acp-hub/tests/render-width.mjs
+node ~/.config/tmux/plugins/tmux-acp-hub/tests/render-live-table.mjs
 ```
 
 `smoke.mjs` drives the daemon protocol against a fake ACP agent; `render-stream.mjs`
 feeds a Markdown table through the chat renderer in small chunks to guard against
-streamed tables rendering raw.
+streamed tables rendering raw. `render-width.mjs` covers the display-width and
+ANSI wrapping primitives in `lib/render.mjs`; `render-live-table.mjs` guards the
+progressive table pipeline used while the pinned composer is active.

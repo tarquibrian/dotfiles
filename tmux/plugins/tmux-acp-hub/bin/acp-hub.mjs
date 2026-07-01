@@ -10,6 +10,12 @@ import readline from "node:readline/promises";
 import * as readlineTerminal from "node:readline";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  stringDisplayWidth,
+  wrapAnsiLine,
+  truncateAnsiToWidth,
+  stripAnsi as stripAnsiSequences,
+} from "../lib/render.mjs";
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const PLUGIN_DIR = path.resolve(path.dirname(SCRIPT_PATH), "..");
@@ -61,6 +67,7 @@ const COMPOSER_META_SIDE_PADDING = 1;
 const COMPOSER_MARKER_WIDTH = 2;
 const COMPOSER_INPUT_VERTICAL_PADDING = 0;
 const COMPOSER_SPINNER_INTERVAL_MS = 180;
+const LIVE_TABLE_PAINT_MS = 40;
 const MAX_ATTACHMENT_CHIP_ROWS = 2;
 const FILE_MENTION_LIMIT = 3000;
 const FILE_MENTION_CACHE_MS = 15000;
@@ -2360,6 +2367,35 @@ class HubRpcClient {
   }
 }
 
+// Collects cursor movements and text into one atomic stdout write so tmux
+// repaints each UI update as a single frame instead of flickering through
+// intermediate states.
+class FramePainter {
+  constructor() {
+    this.parts = [];
+  }
+
+  to(column, row) {
+    this.parts.push(`\x1b[${row + 1};${column + 1}H`);
+    return this;
+  }
+
+  clearLine() {
+    this.parts.push("\x1b[2K");
+    return this;
+  }
+
+  text(value) {
+    if (value) this.parts.push(value);
+    return this;
+  }
+
+  flush() {
+    if (this.parts.length) process.stdout.write(this.parts.join(""));
+    this.parts = [];
+  }
+}
+
 class PopupUi {
   constructor(hub, config, cwd, mode, options = {}) {
     this.hub = hub;
@@ -2396,6 +2432,12 @@ class PopupUi {
     this.lastStreamEventKey = "";
     this.lastPlanSignature = "";
     this.transcriptLines = [""];
+    this.scrollOffsetRows = 0;
+    this.scrollNewRows = 0;
+    this.mdHeldLine = null;
+    this.liveTable = null;
+    this.liveTablePaintTimer = null;
+    this.liveTablePaintPending = false;
     this.menuFilters = {
       provider: "all",
       scope: "project",
@@ -2429,6 +2471,7 @@ class PopupUi {
     } finally {
       this.closed = true;
       this.flushChunkBuffer({ force: true });
+      this.resetStreamRenderState();
       this.disableRawInputLayout();
       this.stopComposerSpinner();
       flushLocalInputStateSync();
@@ -2700,6 +2743,7 @@ class PopupUi {
     this.lastActivityGroup = "";
     this.activityGroupLineCount = 0;
     this.lastPlanSignature = "";
+    this.resetStreamRenderState();
     this.clearScreen();
     this.resetTranscriptBuffer();
     this.printChatTitle(this.currentChat);
@@ -4095,16 +4139,17 @@ class PopupUi {
         session.done = true;
         cleanup();
         const text = String(value || "");
+        if (this.scrollOffsetRows > 0) {
+          // Submitting returns the viewport to the live tail.
+          this.scrollOffsetRows = 0;
+          this.scrollNewRows = 0;
+          if (session.pinned) this.repaintPinnedOutput(this.rawInputLayout(session));
+        }
         this.clearRawInputLine();
         if (session.pinned) {
           this.enableRawInputLayout(session);
-          readlineTerminal.cursorTo(process.stdout, 0, this.rawInputLayout(session).outputBottom - 1);
-        }
-        if (session.pinned) {
           if (this.shouldEchoSubmittedInput(text)) {
-            const output = `\n${this.formatSubmittedInput(text)}\n`;
-            this.recordTranscriptOutput(output);
-            process.stdout.write(output);
+            this.emitTranscript(`\n${this.formatSubmittedInput(text)}\n`);
             this.pendingResponseBreak = true;
           }
         } else {
@@ -4192,7 +4237,17 @@ class PopupUi {
       return;
     }
 
+    if (key.name === "pageup" || key.name === "pagedown") {
+      const page = Math.max(1, (this.rawInputLayout(session).outputBottom || 2) - 1);
+      this.scrollTranscript(key.name === "pageup" ? page : -page);
+      return;
+    }
+
     if (key.name === "escape") {
+      if (this.scrollOffsetRows > 0) {
+        this.scrollTranscript(-this.scrollOffsetRows);
+        return;
+      }
       session.escapePrefixAt = Date.now();
       this.handleRawEscape(session);
       return;
@@ -4327,8 +4382,7 @@ class PopupUi {
     }
 
     if (key.ctrl && key.name === "l") {
-      this.clearScreen();
-      this.renderRawInput();
+      this.redrawScreen();
       return;
     }
 
@@ -4701,30 +4755,169 @@ class PopupUi {
     const outputRows = Math.max(0, layout.outputBottom);
     if (!outputRows) return;
 
-    const safeColumns = Math.max(1, layout.columns - 1);
-    const transcriptRows = this.transcriptDisplayRows(safeColumns).slice(-outputRows);
-    const startRow = Math.max(0, outputRows - transcriptRows.length);
-
-    for (let row = 0; row < outputRows; row += 1) {
-      readlineTerminal.cursorTo(process.stdout, 0, row);
-      readlineTerminal.clearLine(process.stdout, 0);
-    }
-
-    transcriptRows.forEach((line, index) => {
-      readlineTerminal.cursorTo(process.stdout, 0, startRow + index);
-      process.stdout.write(fitAnsiLine(line, safeColumns));
-    });
+    const width = Math.max(1, layout.columns - 1);
+    const painter = new FramePainter();
+    this.paintTranscriptViewport(painter, outputRows, width);
+    this.restoreComposerCursor(painter);
+    painter.flush();
   }
 
-  transcriptDisplayRows(width) {
-    const rows = [...this.transcriptLines];
-    while (rows.length && stripAnsi(rows.at(-1) || "").trim() === "") rows.pop();
-    if (!rows.length) return [];
-    return rows.map((line) => fitAnsiLine(line, width));
+  paintTranscriptViewport(painter, outputRows, width) {
+    const window = this.collectTranscriptRowsFromEnd(width, outputRows, this.scrollOffsetRows);
+    const rows = window.rows;
+    const startRow = Math.max(0, outputRows - rows.length);
+
+    for (let row = 0; row < outputRows; row += 1) {
+      painter.to(0, row).clearLine();
+      const content = rows[row - startRow];
+      if (content) painter.text(content).text(colors.reset || "");
+    }
+  }
+
+  // Soft-wrapped visual rows for the transcript tail: the last `count` rows
+  // after skipping `skipFromEnd` rows from the bottom. Wraps lazily from the
+  // end so cost is proportional to the window, not the whole buffer.
+  collectTranscriptRowsFromEnd(width, count, skipFromEnd = 0) {
+    const needed = Math.max(0, count) + Math.max(0, skipFromEnd);
+    const lines = this.transcriptLines;
+    let end = lines.length;
+    while (end > 0 && stripAnsi(lines[end - 1] || "").trim() === "") end -= 1;
+
+    const collected = [];
+    for (let index = end - 1; index >= 0 && collected.length < needed; index -= 1) {
+      const rows = wrapAnsiLine(lines[index], width);
+      for (let row = rows.length - 1; row >= 0; row -= 1) collected.push(rows[row]);
+    }
+    collected.reverse();
+
+    const sliceEnd = Math.max(0, collected.length - Math.max(0, skipFromEnd));
+    const sliceStart = Math.max(0, sliceEnd - Math.max(0, count));
+    return {
+      rows: collected.slice(sliceStart, sliceEnd),
+      total: collected.length,
+      atTop: collected.length < needed,
+    };
+  }
+
+  transcriptWrapWidth() {
+    const columns = Math.max(24, process.stdout.columns || 80);
+    return Math.max(1, columns - 1);
+  }
+
+  pinnedOutputRows() {
+    return Math.max(1, this.lastRawScrollBottom || 1);
+  }
+
+  // Pinned layout is active whenever the scroll region is set; transcript
+  // output must then be soft-wrapped and confined to the region.
+  canPaintPinned() {
+    return Boolean(process.stdout.isTTY && this.lastRawScrollBottom !== null);
+  }
+
+  // Records transcript text and paints it inside the pinned scroll region as
+  // one atomic frame. The single choke point for transcript output while the
+  // composer layout is active.
+  emitTranscript(text, options = {}) {
+    let output = String(text ?? "");
+    if (!output) return;
+    if (!output.endsWith("\n")) output += "\n";
+    if (options.recordTranscript !== false) this.recordTranscriptOutput(output);
+    this.paintTranscriptAppend(output);
+  }
+
+  paintTranscriptAppend(text) {
+    const width = this.transcriptWrapWidth();
+    const lines = String(text).split("\n");
+    lines.pop();
+
+    if (this.scrollOffsetRows > 0) {
+      // Viewing history: keep the viewport still and count what arrived.
+      let arrived = 0;
+      for (const line of lines) arrived += wrapAnsiLine(line, width).length;
+      this.scrollNewRows += arrived;
+      if (this.rawInput) this.renderRawInput();
+      return;
+    }
+
+    if (!this.canPaintPinned()) {
+      process.stdout.write(text);
+      return;
+    }
+
+    const bottom = this.pinnedOutputRows() - 1;
+    const painter = new FramePainter();
+    painter.to(0, bottom);
+    for (const line of lines) {
+      for (const row of wrapAnsiLine(line, width)) {
+        painter.text("\r\n").clearLine().text(row).text(colors.reset || "");
+      }
+    }
+    this.restoreComposerCursor(painter);
+    painter.flush();
+  }
+
+  restoreComposerCursor(painter) {
+    const session = this.rawInput;
+    if (!session || !session.pinned || session.done) return;
+    const layout = this.rawInputLayout(session);
+    const view = this.rawInputMultilineViewport(session, layout.inputWidth, layout.inputRows);
+    const row = view.rows[view.cursorRow] || { prefix: "" };
+    painter.to(visibleLength(row.prefix) + view.cursorColumn, layout.inputRow + view.cursorRow);
+  }
+
+  scrollTranscript(deltaRows) {
+    const session = this.rawInput;
+    if (!session?.pinned || !this.canPaintPinned()) return;
+
+    const layout = this.rawInputLayout(session);
+    const viewport = Math.max(1, layout.outputBottom);
+    const width = Math.max(1, layout.columns - 1);
+    let offset = Math.max(0, this.scrollOffsetRows + deltaRows);
+
+    if (offset > 0) {
+      const probe = this.collectTranscriptRowsFromEnd(width, viewport, offset);
+      if (probe.atTop) offset = Math.max(0, probe.total - viewport);
+    }
+
+    if (offset === this.scrollOffsetRows) return;
+    this.scrollOffsetRows = offset;
+    if (offset === 0) this.scrollNewRows = 0;
+
+    this.renderRawInput();
+    this.repaintPinnedOutput(this.rawInputLayout(session));
+  }
+
+  redrawScreen() {
+    if (!process.stdout.isTTY) return;
+    this.scrollOffsetRows = 0;
+    this.scrollNewRows = 0;
+
+    if (this.rawInput?.pinned && this.canPaintPinned()) {
+      process.stdout.write("\x1b[2J");
+      this.lastRawInputLayout = null;
+      this.renderRawInput({ clear: true });
+      this.repaintPinnedOutput();
+      return;
+    }
+
+    this.clearScreen();
+    this.renderRawInput();
   }
 
   resetTranscriptBuffer() {
     this.transcriptLines = [""];
+    this.scrollOffsetRows = 0;
+    this.scrollNewRows = 0;
+  }
+
+  resetStreamRenderState() {
+    if (this.liveTablePaintTimer) {
+      clearTimeout(this.liveTablePaintTimer);
+      this.liveTablePaintTimer = null;
+    }
+    this.liveTablePaintPending = false;
+    this.liveTable = null;
+    this.mdHeldLine = null;
   }
 
   recordTranscriptOutput(text = "") {
@@ -4735,7 +4928,12 @@ class PopupUi {
     }
 
     if (this.transcriptLines.length > TRANSCRIPT_SCREEN_LINE_LIMIT) {
-      this.transcriptLines.splice(0, this.transcriptLines.length - TRANSCRIPT_SCREEN_LINE_LIMIT);
+      const removed = this.transcriptLines.length - TRANSCRIPT_SCREEN_LINE_LIMIT;
+      this.transcriptLines.splice(0, removed);
+      if (this.liveTable) {
+        this.liveTable.startIndex -= removed;
+        if (this.liveTable.startIndex < 0) this.liveTable = null;
+      }
     }
   }
 
@@ -4846,46 +5044,39 @@ class PopupUi {
     const view = this.rawInputMultilineViewport(session, inputWidth, layout.inputRows);
     const footer = this.composerFooter();
     const hint = this.inputHint(session.line);
+    const painter = new FramePainter();
 
-    readlineTerminal.cursorTo(process.stdout, 0, layout.dividerRow);
-    process.stdout.write(fitAnsiLine(this.composerDividerLine(safeColumns), safeColumns));
+    painter.to(0, layout.dividerRow).text(fitAnsiLine(this.composerDividerLine(safeColumns), safeColumns));
 
     const attachmentRows = wrapAttachmentChips(this.pendingAttachments, safeColumns);
     for (let index = 0; index < layout.attachmentRows; index += 1) {
-      readlineTerminal.cursorTo(process.stdout, 0, layout.attachmentRow + index);
-      process.stdout.write(fitAnsiLine(attachmentRows[index] || "", safeColumns));
+      painter.to(0, layout.attachmentRow + index).text(fitAnsiLine(attachmentRows[index] || "", safeColumns));
     }
 
     for (let index = 0; index < layout.inputPadRows; index += 1) {
-      readlineTerminal.cursorTo(process.stdout, 0, layout.inputPadTopRow + index);
-      process.stdout.write(inputComposerLine("", safeColumns));
+      painter.to(0, layout.inputPadTopRow + index).text(inputComposerLine("", safeColumns));
     }
 
     for (let index = 0; index < layout.inputRows; index += 1) {
       const row = view.rows[index] || { prefix: "  ", text: "" };
-      readlineTerminal.cursorTo(process.stdout, 0, layout.inputRow + index);
-      process.stdout.write(inputComposerLine(`${row.prefix}${row.text}`, safeColumns, row.placeholder));
+      painter
+        .to(0, layout.inputRow + index)
+        .text(inputComposerLine(`${row.prefix}${row.text}`, safeColumns, row.placeholder));
     }
 
     for (let index = 0; index < layout.inputPadRows; index += 1) {
-      readlineTerminal.cursorTo(process.stdout, 0, layout.inputPadBottomRow + index);
-      process.stdout.write(inputComposerLine("", safeColumns));
+      painter.to(0, layout.inputPadBottomRow + index).text(inputComposerLine("", safeColumns));
     }
 
-    readlineTerminal.cursorTo(process.stdout, 0, layout.footerRow);
-    process.stdout.write(fitAnsiLine(this.composerMetaLine(footer), safeColumns));
+    painter.to(0, layout.footerRow).text(fitAnsiLine(this.composerMetaLine(footer), safeColumns));
 
     if (layout.hintRows) {
-      readlineTerminal.cursorTo(process.stdout, 0, layout.hintRow);
-      process.stdout.write(c("dim", fitPlainLine(this.composerMetaLine(hint), safeColumns)));
+      painter.to(0, layout.hintRow).text(c("dim", fitPlainLine(this.composerMetaLine(hint), safeColumns)));
     }
 
     const cursorRow = view.rows[view.cursorRow] || { prefix: "" };
-    readlineTerminal.cursorTo(
-      process.stdout,
-      visibleLength(cursorRow.prefix) + view.cursorColumn,
-      layout.inputRow + view.cursorRow,
-    );
+    painter.to(visibleLength(cursorRow.prefix) + view.cursorColumn, layout.inputRow + view.cursorRow);
+    painter.flush();
     this.lastRawInputLayout = layout;
   }
 
@@ -4932,6 +5123,9 @@ class PopupUi {
     }
     if (this.rawInput?.pasteActive) badges.push("[PASTE]");
     if (this.rawInput?.searchActive) badges.push("[SEARCH]");
+    if (this.scrollOffsetRows > 0) {
+      badges.push(this.scrollNewRows > 0 ? `[SCROLL +${this.scrollNewRows} new]` : "[SCROLL]");
+    }
 
     return badges;
   }
@@ -5037,7 +5231,8 @@ class PopupUi {
     const left = start > 0 ? marker : "";
     const right = end < line.length ? marker : "";
     const visible = `${left}${line.slice(start, end)}${right}`;
-    const cursorColumn = left.length + Math.max(0, Math.min(cursor, end) - start);
+    const cursorColumn =
+      left.length + stringDisplayWidth(line.slice(start, Math.max(start, Math.min(cursor, end))));
 
     return { text: visible, cursorColumn };
   }
@@ -5054,10 +5249,12 @@ class PopupUi {
       const index = start + offset;
       const isCursorLine = index === cursorLine;
       const prefix = this.rawInputRowPrefix(segment, index, offset, start, end, visualLines.length);
+      const cursorUnits = Math.max(0, Math.min(cursor - segment.start, segment.text.length));
       return {
         prefix,
         text: segment.text,
-        cursorColumn: isCursorLine ? Math.max(0, Math.min(cursor - segment.start, segment.text.length)) : 0,
+        // Cursor column in display columns (wide chars take two).
+        cursorColumn: isCursorLine ? stringDisplayWidth(segment.text.slice(0, cursorUnits)) : 0,
       };
     });
 
@@ -5128,6 +5325,9 @@ class PopupUi {
   }
 
   inputHint(line) {
+    if (this.scrollOffsetRows > 0) {
+      return "viewing history · PgUp/PgDn scroll · Esc jumps to latest";
+    }
     if (this.rawInput?.searchActive) {
       const matches = this.rawHistorySearchMatches(this.rawInput.searchQuery);
       const position = matches.length ? `${this.rawInput.searchIndex + 1}/${matches.length}` : "0/0";
@@ -5250,10 +5450,18 @@ class PopupUi {
     if (!options.skipChunkFlush) {
       this.flushChunkBuffer({ force: true, preservePendingMarkdownTable: true });
     }
+    if (this.canPaintPinned()) {
+      this.emitTranscript(`${text}\n`, options);
+      return;
+    }
     if (options.recordTranscript !== false) this.recordTranscriptOutput(`${text}\n`);
     this.beforeAsyncOutput();
     process.stdout.write(`${text}\n`);
     this.afterAsyncOutput();
+  }
+
+  hasPendingStreamState() {
+    return Boolean(this.chunkBuffer || this.mdHeldLine !== null || this.liveTable);
   }
 
   writeChunk(text = "", options = {}) {
@@ -5262,7 +5470,7 @@ class PopupUi {
     const markdown = options.markdown === true;
     const dim = options.dim === true;
     if (
-      this.chunkBuffer &&
+      this.hasPendingStreamState() &&
       (this.chunkBufferMarkdown !== markdown || this.chunkBufferDim !== dim)
     ) {
       this.flushChunkBuffer({ force: true });
@@ -5346,6 +5554,13 @@ class PopupUi {
   }
 
   flushChunkBuffer(options = {}) {
+    // Markdown streamed into the pinned layout goes through the line machine:
+    // tables render progressively and are re-painted in place as rows arrive.
+    if (this.chunkBufferMarkdown && !this.chunkBufferDim && this.canPaintPinned()) {
+      this.flushMarkdownStream(options);
+      return;
+    }
+
     if (!this.chunkBuffer) return;
 
     let text;
@@ -5371,18 +5586,210 @@ class PopupUi {
     const output = this.formatChunkBufferText(text);
     let written = output;
     if (options.force && !output.endsWith("\n")) written += "\n";
-    this.recordTranscriptOutput(written);
-    this.beforeAsyncOutput();
-    process.stdout.write(output);
-    if (options.force && !output.endsWith("\n")) {
-      process.stdout.write("\n");
+
+    if (this.canPaintPinned()) {
+      // Pinned layout active (e.g. dim thought chunks): soft-wrapped emit so
+      // painted rows match the recorded transcript.
+      this.emitTranscript(written);
+    } else {
+      this.recordTranscriptOutput(written);
+      this.beforeAsyncOutput();
+      process.stdout.write(output);
+      if (options.force && !output.endsWith("\n")) {
+        process.stdout.write("\n");
+      }
+      this.afterAsyncOutput();
     }
-    this.afterAsyncOutput();
 
     if (!this.chunkBuffer) {
       this.chunkBufferMarkdown = false;
       this.chunkBufferDim = false;
     }
+  }
+
+  flushMarkdownStream(options = {}) {
+    let complete = "";
+    if (options.force) {
+      complete = this.chunkBuffer;
+      this.chunkBuffer = "";
+    } else {
+      const newline = this.chunkBuffer.lastIndexOf("\n");
+      if (newline === -1) return;
+      complete = this.chunkBuffer.slice(0, newline + 1);
+      this.chunkBuffer = this.chunkBuffer.slice(newline + 1);
+    }
+
+    if (complete) {
+      const lines = complete.split("\n");
+      const trailing = lines.pop();
+      // A force flush can cut a line mid-stream; render the partial as a line.
+      if (trailing) lines.push(trailing);
+      for (const line of lines) this.feedMarkdownLine(line);
+    }
+
+    if (options.force) {
+      this.finalizeMarkdownStream();
+      this.chunkBufferMarkdown = false;
+      this.chunkBufferDim = false;
+    }
+  }
+
+  // One logical markdown line at a time: fences pass through, a lone table row
+  // is held until the separator proves a table started, and table rows feed
+  // the live table which re-renders in place.
+  feedMarkdownLine(line) {
+    const fence = line.match(/^\s*```(\S*)?\s*$/);
+    if (fence) {
+      this.finalizeMarkdownStream();
+      this.markdownFence = !this.markdownFence;
+      this.emitTranscript(`${this.markdownFence && fence[1] ? c("dim", `[${fence[1]}]`) : ""}\n`);
+      return;
+    }
+
+    if (this.markdownFence) {
+      this.emitTranscript(`${line}\n`);
+      return;
+    }
+
+    if (this.liveTable) {
+      if (isMarkdownTableRow(line)) {
+        this.liveTable.sourceLines.push(line);
+        this.scheduleLiveTablePaint();
+        return;
+      }
+      this.finalizeLiveTable();
+    }
+
+    if (this.mdHeldLine !== null) {
+      const held = this.mdHeldLine;
+      this.mdHeldLine = null;
+      if (isMarkdownTableSeparator(line)) {
+        this.startLiveTable([held, line]);
+        return;
+      }
+      this.emitTranscript(`${this.renderMarkdownLine(held)}\n`);
+    }
+
+    if (isMarkdownTableRow(line) && !isMarkdownTableSeparator(line)) {
+      this.mdHeldLine = line;
+      return;
+    }
+
+    this.emitTranscript(`${this.renderMarkdownLine(line)}\n`);
+  }
+
+  finalizeMarkdownStream() {
+    if (this.mdHeldLine !== null) {
+      const held = this.mdHeldLine;
+      this.mdHeldLine = null;
+      this.emitTranscript(`${this.renderMarkdownLine(held)}\n`);
+    }
+    this.finalizeLiveTable();
+  }
+
+  renderLiveTableLines(sourceLines) {
+    const width = this.transcriptWrapWidth();
+    return renderMarkdownTable(sourceLines)
+      .split("\n")
+      .map((row) => (visibleLength(row) > width ? truncateAnsiText(row, width) : row));
+  }
+
+  startLiveTable(sourceLines) {
+    const rendered = this.renderLiveTableLines(sourceLines);
+    this.liveTable = {
+      sourceLines,
+      startIndex: this.transcriptLines.length - 1,
+      lineCount: rendered.length,
+      paintedCount: rendered.length,
+      rendered,
+    };
+    this.emitTranscript(`${rendered.join("\n")}\n`);
+  }
+
+  // Re-renders the streaming table with widths recomputed from all rows so far
+  // and replaces its logical lines in the transcript. Runs synchronously per
+  // row so the buffer (scrollback, repaints) is always current.
+  syncLiveTableBuffer() {
+    const table = this.liveTable;
+    if (!table) return [];
+
+    const rendered = this.renderLiveTableLines(table.sourceLines);
+    this.transcriptLines.splice(table.startIndex, table.lineCount, ...rendered);
+    table.lineCount = rendered.length;
+    table.rendered = rendered;
+    return rendered;
+  }
+
+  scheduleLiveTablePaint() {
+    if (!this.liveTable) return;
+    this.syncLiveTableBuffer();
+
+    if (this.liveTablePaintTimer) {
+      this.liveTablePaintPending = true;
+      return;
+    }
+
+    this.paintLiveTable();
+    this.liveTablePaintTimer = setTimeout(() => {
+      this.liveTablePaintTimer = null;
+      if (this.liveTablePaintPending && this.liveTable) {
+        this.liveTablePaintPending = false;
+        this.paintLiveTable();
+      }
+    }, LIVE_TABLE_PAINT_MS);
+    this.liveTablePaintTimer.unref?.();
+  }
+
+  // Paints the current table block in place at the bottom of the scroll
+  // region: scrolls up for rows added since the last paint, then rewrites the
+  // visible block rows (widths may have changed).
+  paintLiveTable() {
+    const table = this.liveTable;
+    if (!table) return;
+
+    const rendered = table.rendered || this.syncLiveTableBuffer();
+    const delta = table.lineCount - table.paintedCount;
+    table.paintedCount = table.lineCount;
+
+    if (this.scrollOffsetRows > 0) {
+      if (delta > 0) this.scrollNewRows += delta;
+      if (this.rawInput) this.renderRawInput();
+      return;
+    }
+
+    if (!this.canPaintPinned()) return;
+
+    if (delta < 0) {
+      this.repaintPinnedOutput();
+      return;
+    }
+
+    const bottom = this.pinnedOutputRows();
+    const painter = new FramePainter();
+    if (delta > 0) {
+      painter.to(0, bottom - 1).text("\r\n".repeat(delta));
+    }
+
+    const blockTop = bottom - rendered.length;
+    const visible = rendered.slice(Math.max(0, -blockTop));
+    const startRow = Math.max(0, blockTop);
+    visible.forEach((row, index) => {
+      painter.to(0, startRow + index).clearLine().text(row).text(colors.reset || "");
+    });
+    this.restoreComposerCursor(painter);
+    painter.flush();
+  }
+
+  finalizeLiveTable() {
+    if (!this.liveTable) return;
+    if (this.liveTablePaintTimer) {
+      clearTimeout(this.liveTablePaintTimer);
+      this.liveTablePaintTimer = null;
+    }
+    this.liveTablePaintPending = false;
+    this.syncLiveTableBuffer();
+    this.paintLiveTable();
+    this.liveTable = null;
   }
 
   formatChunkBufferText(text) {
@@ -5529,10 +5936,20 @@ class PopupUi {
       "@acp_hub_updated_at": chat.updatedAt || "",
     };
 
+    // One async tmux invocation with ';'-chained commands: 18 sequential
+    // spawnSync calls here blocked the event loop during streaming.
+    const args = [];
     for (const [key, value] of Object.entries(values)) {
-      spawnSync("tmux", ["set-window-option", "-q", key, String(value)], {
-        stdio: "ignore",
-      });
+      if (args.length) args.push(";");
+      args.push("set-window-option", "-q", key, String(value));
+    }
+
+    try {
+      const child = spawn("tmux", args, { stdio: "ignore" });
+      child.on("error", () => {});
+      child.unref?.();
+    } catch {
+      // Best effort: tmux metadata sync must never break the UI.
     }
   }
 
@@ -5621,19 +6038,28 @@ class PopupUi {
     if (!this.pendingResponseBreak) return;
 
     this.flushChunkBuffer({ force: true, preservePendingMarkdownTable: true });
-    this.recordTranscriptOutput("\n");
-    this.beforeAsyncOutput();
-    process.stdout.write("\n");
-    this.afterAsyncOutput();
+    if (this.canPaintPinned()) {
+      this.emitTranscript("\n");
+    } else {
+      this.recordTranscriptOutput("\n");
+      this.beforeAsyncOutput();
+      process.stdout.write("\n");
+      this.afterAsyncOutput();
+    }
     this.pendingResponseBreak = false;
   }
 
   ensureStreamBoundary(type, messageId) {
     const key = `${type}:${messageId || ""}`;
     if (this.lastStreamEventKey && this.lastStreamEventKey !== key) {
-      if (this.chunkBuffer) {
-        if (!/\n\s*$/.test(this.chunkBuffer)) this.chunkBuffer += "\n\n";
+      if (this.hasPendingStreamState()) {
+        if (this.chunkBuffer && !/\n\s*$/.test(this.chunkBuffer)) this.chunkBuffer += "\n\n";
         this.flushChunkBuffer();
+        // A held table-row candidate or live table must not leak into the next
+        // message stream.
+        if (!this.chunkBuffer && (this.mdHeldLine !== null || this.liveTable)) {
+          this.finalizeMarkdownStream();
+        }
       }
       // A new message stream starts fresh: don't let an unclosed code fence from
       // the previous message leak in and render everything after it raw.
@@ -6140,15 +6566,30 @@ function rawInputVisualLines(value, width) {
       return;
     }
 
-    for (let offset = 0, wrapIndex = 0; offset < line.length; offset += maxWidth, wrapIndex += 1) {
-      const chunk = line.slice(offset, offset + maxWidth);
+    // Wrap by display columns (wide chars take two) while keeping segment
+    // offsets in code units so cursor math stays unit-based.
+    let offset = 0;
+    let wrapIndex = 0;
+    while (offset < line.length) {
+      let end = offset;
+      let width = 0;
+      while (end < line.length) {
+        const codePoint = line.codePointAt(end);
+        const char = String.fromCodePoint(codePoint);
+        const charWidth = stringDisplayWidth(char);
+        if (width > 0 && width + charWidth > maxWidth) break;
+        end += char.length;
+        width += charWidth;
+      }
       result.push({
-        text: chunk,
+        text: line.slice(offset, end),
         start: base + offset,
-        end: base + offset + chunk.length,
+        end: base + end,
         logicalLine,
         wrapIndex,
       });
+      offset = end;
+      wrapIndex += 1;
     }
   });
 
@@ -6339,11 +6780,11 @@ function mentionAttachmentsForText(root, text, existingAttachments = []) {
 }
 
 function stripAnsi(value) {
-  return String(value || "").replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, "");
+  return stripAnsiSequences(value);
 }
 
 function visibleLength(value) {
-  return stripAnsi(value).length;
+  return stringDisplayWidth(value);
 }
 
 function sameRawInputLayout(left, right) {
@@ -6614,9 +7055,7 @@ function fitAnsiLine(value, width) {
 }
 
 function truncateAnsiText(value, maxLength) {
-  const text = String(value || "");
-  if (visibleLength(text) <= maxLength) return text;
-  return truncateText(stripAnsi(text), maxLength);
+  return truncateAnsiToWidth(String(value || ""), maxLength);
 }
 
 function horizontalRuleLine() {
