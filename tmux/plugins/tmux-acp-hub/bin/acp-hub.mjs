@@ -4840,7 +4840,6 @@ class PopupUi {
   renderPinnedRawInput(session, layout = this.rawInputLayout(session)) {
     const columns = layout.columns;
     const safeColumns = Math.max(1, columns - 1);
-    const title = this.composerTitle();
     const inputWidth =
       layout.inputWidth || Math.max(8, safeColumns - COMPOSER_INPUT_SIDE_PADDING - COMPOSER_MARKER_WIDTH);
     const view = this.rawInputMultilineViewport(session, inputWidth, layout.inputRows);
@@ -4848,7 +4847,7 @@ class PopupUi {
     const hint = this.inputHint(session.line);
 
     readlineTerminal.cursorTo(process.stdout, 0, layout.dividerRow);
-    process.stdout.write(c("dim", fitPlainLine(formatComposerDivider(title, safeColumns), safeColumns)));
+    process.stdout.write(fitAnsiLine(this.composerDividerLine(safeColumns), safeColumns));
 
     const attachmentRows = wrapAttachmentChips(this.pendingAttachments, safeColumns);
     for (let index = 0; index < layout.attachmentRows; index += 1) {
@@ -4873,7 +4872,7 @@ class PopupUi {
     }
 
     readlineTerminal.cursorTo(process.stdout, 0, layout.footerRow);
-    process.stdout.write(c("dim", fitPlainLine(this.composerMetaLine(footer), safeColumns)));
+    process.stdout.write(fitAnsiLine(this.composerMetaLine(footer), safeColumns));
 
     if (layout.hintRows) {
       readlineTerminal.cursorTo(process.stdout, 0, layout.hintRow);
@@ -4889,20 +4888,35 @@ class PopupUi {
     this.lastRawInputLayout = layout;
   }
 
-  composerTitle() {
-    const chat = this.currentChat || {};
-    const provider = compactProviderLabel(chat.providerLabel || chat.provider || "Agent");
-    const status = chat.status || "idle";
-    return [provider, this.composerStatusLabel(status), ...this.composerBadges(chat, status)]
-      .filter(Boolean)
-      .join(" ");
+  // Provider-tinted input marker using an fg-only reset (\x1b[39m) so it keeps
+  // the shaded input background applied by inputComposerLine.
+  inputMarker() {
+    if (!process.stdout.isTTY) return "❯ ";
+    const code = { magenta: 35, cyan: 36, blue: 34 }[providerColorName(this.currentChat?.provider)] || 36;
+    return `\x1b[${code}m❯\x1b[39m `;
   }
 
-  composerStatusLabel(status) {
+  composerStatusLabelStyled(status) {
     if (normalizeToken(status) === "permission") return "";
-    if (!isActiveChatStatus(status)) return `${statusGlyph(status)} ${status || "idle"}`;
+    const color = statusColorName(status);
+    if (!isActiveChatStatus(status)) return c(color, `${statusGlyph(status)} ${status || "idle"}`);
     const frame = COMPOSER_SPINNER_FRAMES[this.composerSpinnerFrame % COMPOSER_SPINNER_FRAMES.length];
-    return `${frame} ${status}`;
+    return c(color, `${frame} ${status}`);
+  }
+
+  composerTitleStyled() {
+    const chat = this.currentChat || {};
+    const provider = coloredProviderLabel(chat);
+    const status = chat.status || "idle";
+    const badges = this.composerBadges(chat, status).map((badge) => c("yellow", badge));
+    return [provider, this.composerStatusLabelStyled(status), ...badges].filter(Boolean).join(" ");
+  }
+
+  composerDividerLine(columns) {
+    const title = this.composerTitleStyled();
+    const width = visibleLength(title);
+    if (width >= columns) return truncateAnsiText(title, columns);
+    return `${title} ${c("dim", "─".repeat(Math.max(0, columns - width - 1)))}`;
   }
 
   composerMetaLine(text) {
@@ -4925,25 +4939,37 @@ class PopupUi {
     const chat = this.currentChat || {};
     const modelLabel =
       [chatModel(chat), chatEffort(chat)].filter(Boolean).join(" ") || chat.provider || "agent";
-    return footerParts([
-      this.composerAttachmentLabel(),
-      modelLabel,
+    const dim = (value) => (value ? c("dim", value) : "");
+    const segments = [
+      dim(this.composerAttachmentLabel()),
+      dim(modelLabel),
       this.composerContextLabel(),
       this.composerQueueLabel(),
-      this.composerMcpLabel(),
-      chatAccessLabel(chat),
-      displayPath(chat.cwd || this.cwd),
-      this.composerRootsLabel(chat),
-    ]).join(" · ");
+      dim(this.composerMcpLabel()),
+      dim(chatAccessLabel(chat)),
+      dim(displayPath(chat.cwd || this.cwd)),
+      dim(this.composerRootsLabel(chat)),
+    ].filter(Boolean);
+    return segments.join(c("dim", " · "));
   }
 
   composerContextLabel() {
-    return formatContextUsage((this.currentChat || {}).usage);
+    const usage = (this.currentChat || {}).usage;
+    const text = formatContextUsage(usage);
+    if (!text) return "";
+    const used = usage?.used;
+    const size = usage?.size;
+    if (typeof used === "number" && typeof size === "number" && size > 0) {
+      const pct = used / size;
+      const color = pct >= 0.85 ? "red" : pct >= 0.6 ? "yellow" : "green";
+      return c(color, text);
+    }
+    return c("dim", text);
   }
 
   composerQueueLabel() {
     const pending = this.currentChat?.queued || 0;
-    return pending ? `${pending} queued` : "";
+    return pending ? c("yellow", `${pending} queued`) : "";
   }
 
   composerMcpLabel() {
@@ -5041,7 +5067,7 @@ class PopupUi {
   rawInputRowPrefix(segment, index, offset, start, end, totalRows) {
     if (start > 0 && offset === 0) return this.rawInputPrefix("^ ", "dim");
     if (end < totalRows && offset === end - start - 1) return this.rawInputPrefix("v ", "dim");
-    if (index === 0) return this.rawInputPrefix("❯ ");
+    if (index === 0) return this.rawInputPrefix(this.inputMarker());
     if (segment.wrapIndex > 0) return this.rawInputPrefix("  ", "dim");
     return this.rawInputPrefix("  ");
   }
@@ -6552,13 +6578,6 @@ function truncateAnsiText(value, maxLength) {
   const text = String(value || "");
   if (visibleLength(text) <= maxLength) return text;
   return truncateText(stripAnsi(text), maxLength);
-}
-
-function formatComposerDivider(title, columns) {
-  const label = cleanInline(title);
-  const prefix = label ? `${label} ` : "";
-  if (prefix.length >= columns) return truncateText(prefix, columns);
-  return `${prefix}${"─".repeat(Math.max(0, columns - prefix.length))}`;
 }
 
 function horizontalRuleLine() {
