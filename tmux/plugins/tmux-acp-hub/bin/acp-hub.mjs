@@ -10230,6 +10230,10 @@ function tmuxWindowOptionValues(chat) {
     "@acp_hub_title": compactTmuxText(chat.title || chat.id || ""),
     "@acp_hub_active": chat.active ? "live" : "stored",
     "@acp_hub_updated_at": chat.updatedAt || "",
+    // A window that renders a chat is a chat view, whatever action created it.
+    // Without this, a menu window that opened a chat kept action=menu and the
+    // prefix+9/0 lookups skipped it, spawning a duplicate view of the chat.
+    "@acp_hub_action": "chat",
   };
 }
 
@@ -10244,6 +10248,12 @@ function setTmuxWindowOptions(values, target = "") {
     if (target) args.push("-t", target);
     args.push(key, String(value));
   }
+
+  // tmux does not re-render window-status labels when a user option changes;
+  // without an explicit refresh the status bar shows stale titles until the
+  // client reattaches. Resolves to the session's active client (the popup);
+  // harmless no-op when none exists.
+  args.push(";", "refresh-client", "-S");
 
   try {
     const child = spawn("tmux", args, { stdio: "ignore" });

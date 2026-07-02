@@ -240,6 +240,8 @@ set_window_metadata() {
   tmux set-window-option -t "$target" -q @acp_hub_model ""
   tmux set-window-option -t "$target" -q @acp_hub_effort ""
   tmux set-window-option -t "$target" -q @acp_hub_title "$window_title"
+  # Window-status labels are not re-rendered on option changes; force it.
+  tmux refresh-client -S 2>/dev/null || true
 }
 
 shell_quote() {
