@@ -668,6 +668,26 @@ class HubDaemon {
     this.latestState = null;
     this.stateDirty = false;
     this.tmuxSyncTimers = new Map();
+    // provider -> boolean: whether the adapter advertises session/delete, so
+    // bulk deletes don't spawn a probe adapter per chat.
+    this.sessionDeleteSupport = new Map();
+    // "provider\0sessionId" for sessions deleted locally but not provider-side;
+    // keeps session/list refreshes from resurrecting them.
+    this.sessionTombstones = new Set();
+  }
+
+  tombstoneKey(provider, sessionId) {
+    return `${provider}\0${sessionId}`;
+  }
+
+  tombstoneSession(provider, sessionId) {
+    if (!provider || !sessionId) return;
+    this.sessionTombstones.add(this.tombstoneKey(provider, sessionId));
+    this.saveRegistry();
+  }
+
+  isSessionTombstoned(provider, sessionId) {
+    return Boolean(provider && sessionId && this.sessionTombstones.has(this.tombstoneKey(provider, sessionId)));
   }
 
   async start() {
@@ -937,11 +957,39 @@ class HubDaemon {
       text: `Restoring ${chat.providerLabel} session ${record.sessionId}`,
     });
 
-    await this.startAcpAgent(chat, agent, {
-      lifecycle: "restore",
-      sessionId: record.sessionId,
-      additionalDirectories: record.additionalDirectories || [],
-    });
+    try {
+      await this.startAcpAgent(chat, agent, {
+        lifecycle: "restore",
+        sessionId: record.sessionId,
+        additionalDirectories: record.additionalDirectories || [],
+      });
+    } catch (error) {
+      if (!isRestoreUnsupported(error)) throw error;
+
+      // The saved session no longer exists on the provider side. Retrying it
+      // forever just accumulates errors; tombstone the stale session and give
+      // the user a fresh working session in the same chat instead.
+      this.tombstoneSession(record.provider, record.sessionId);
+      this.registry.delete(chatId);
+      chat.sessionId = null;
+      chat.history = chat.history.filter(
+        (event) => !(event.type === "error" && /Failed to start ACP session/.test(event.text || "")),
+      );
+      this.addEvent(chat, {
+        type: "system",
+        level: "warn",
+        text: "Saved session no longer exists on the provider — starting a fresh session",
+      });
+
+      await this.startAcpAgent(chat, agent, {
+        lifecycle: "new",
+        additionalDirectories: record.additionalDirectories || [],
+      });
+
+      if (chat.sessionId) {
+        this.rekeyChat(chat, chatIdFor(chat.provider, chat.cwd, chat.sessionId));
+      }
+    }
 
     this.rememberChat(chat, { makeCurrent: true });
     return chat;
@@ -1613,31 +1661,45 @@ class HubDaemon {
     let providerSupported = false;
     let providerDeleted = false;
 
-    if (sessionId && provider) {
-      if (chat?.peer && chat.sessionId) {
-        // Active chat: delete through its live adapter when advertised.
-        if (supportsSessionDelete(chat.agentCapabilities)) {
-          providerSupported = true;
-          await chat.peer.call("session/delete", { sessionId: chat.sessionId }, { timeoutMs: 30000 });
-          providerDeleted = true;
-        }
-      } else {
-        // Saved chat with no live adapter: spin up a temporary one to delete the
-        // stored session, mirroring refreshProviderSessions.
-        const agent = this.agentConfig(provider);
-        const temp = this.spawnAcpProcess(agent, cwd, () => {});
-        try {
-          const init = await this.initializePeer(temp.peer);
-          if (supportsSessionDelete(init.agentCapabilities)) {
+    // Provider-side deletion is best effort: an adapter that fails to spawn
+    // or lacks session/delete must never block the local removal (this used
+    // to throw before the registry delete, so the chat "would not die").
+    try {
+      if (sessionId && provider) {
+        if (chat?.peer && chat.sessionId) {
+          // Active chat: delete through its live adapter when advertised.
+          if (supportsSessionDelete(chat.agentCapabilities)) {
             providerSupported = true;
-            await temp.peer.call("session/delete", { sessionId }, { timeoutMs: 30000 });
+            await chat.peer.call("session/delete", { sessionId: chat.sessionId }, { timeoutMs: 30000 });
             providerDeleted = true;
           }
-        } finally {
-          temp.peer.close();
-          temp.child.kill("SIGTERM");
+          this.sessionDeleteSupport.set(provider, supportsSessionDelete(chat.agentCapabilities));
+        } else if (this.sessionDeleteSupport.get(provider) !== false) {
+          // Saved chat with no live adapter: probe with a temporary adapter,
+          // remembering the capability so bulk deletes probe at most once.
+          const agent = this.agentConfig(provider);
+          const temp = this.spawnAcpProcess(agent, cwd, () => {});
+          try {
+            const init = await this.initializePeer(temp.peer);
+            const supported = supportsSessionDelete(init.agentCapabilities);
+            this.sessionDeleteSupport.set(provider, supported);
+            if (supported) {
+              providerSupported = true;
+              await temp.peer.call("session/delete", { sessionId }, { timeoutMs: 30000 });
+              providerDeleted = true;
+            }
+          } finally {
+            temp.peer.close();
+            temp.child.kill("SIGTERM");
+          }
         }
       }
+    } catch {
+      // Fall through to local removal; the tombstone keeps it deleted.
+    }
+
+    if (sessionId && provider && !providerDeleted) {
+      this.tombstoneSession(provider, sessionId);
     }
 
     // Stop the live adapter and forget the chat locally.
@@ -1658,8 +1720,37 @@ class HubDaemon {
     }
     this.saveRegistry();
     this.persistState();
+    this.clearTmuxWindowForChat(chatId);
 
     return { ok: true, providerSupported, providerDeleted };
+  }
+
+  // A window that displayed a deleted chat keeps stale metadata; clear it so
+  // labels stop lying and the prefix+m/9/0 lookups skip the orphan view.
+  clearTmuxWindowForChat(chatId) {
+    if (!process.env.TMUX || !chatId) return;
+    findTmuxWindowForChat(chatId)
+      .then((windowId) => {
+        if (!windowId) return;
+        setTmuxWindowOptions(
+          {
+            "@acp_hub_chat_id": "",
+            "@acp_hub_session_id": "",
+            "@acp_hub_project_path": "",
+            "@acp_hub_provider": "",
+            "@acp_hub_provider_short": "",
+            "@acp_hub_provider_icon": "",
+            "@acp_hub_status": "closed",
+            "@acp_hub_status_glyph": "",
+            "@acp_hub_status_detail": "",
+            "@acp_hub_title": "deleted",
+            "@acp_hub_action": "",
+            "@acp_hub_active": "",
+          },
+          windowId,
+        );
+      })
+      .catch(() => {});
   }
 
   renameChat(chatId, title) {
@@ -1721,9 +1812,17 @@ class HubDaemon {
     const registry = await readJsonIfExists(REGISTRY_PATH);
     if (!registry) return;
 
+    for (const raw of registry.tombstones || []) {
+      if (raw?.provider && raw?.sessionId) {
+        this.sessionTombstones.add(this.tombstoneKey(raw.provider, raw.sessionId));
+      }
+    }
+
     for (const raw of registry.chats || []) {
       const record = this.normalizeRecord(raw);
-      if (record) this.registry.set(record.id, record);
+      if (record && !this.isSessionTombstoned(record.provider, record.sessionId)) {
+        this.registry.set(record.id, record);
+      }
     }
 
     for (const current of registry.current || []) {
@@ -1841,6 +1940,9 @@ class HubDaemon {
 
   rememberSessionInfo(provider, session, fallbackCwd, options = {}) {
     if (!session || !session.sessionId) return null;
+    // Locally deleted sessions stay deleted even when the provider still
+    // lists them (no session/delete support on the adapter).
+    if (this.isSessionTombstoned(provider, session.sessionId)) return null;
 
     const agent = this.agentConfig(provider);
     const cwd = path.resolve(session.cwd || fallbackCwd || process.cwd());
@@ -1889,6 +1991,10 @@ class HubDaemon {
       version: 1,
       updatedAt: nowIso(),
       current,
+      tombstones: [...this.sessionTombstones].slice(-500).map((key) => {
+        const [provider, sessionId] = key.split("\0");
+        return { provider, sessionId };
+      }),
       chats: [...this.registry.values()].sort((a, b) =>
         String(b.updatedAt).localeCompare(String(a.updatedAt)),
       ),
@@ -2622,7 +2728,15 @@ class PopupUi {
       let action;
       if (this.mode === "chat") {
         if (this.options.chatId) {
-          action = await this.openChat(this.options.chatId);
+          try {
+            action = await this.openChat(this.options.chatId);
+          } catch (error) {
+            // Stale window pointing at a deleted/broken chat: fall back to the
+            // project's provider flow instead of dying with a stack trace.
+            this.logLine(c("red", `✗ ${error.message || String(error)}`));
+            const provider = this.options.agent || this.config.defaultAgent || "codex";
+            action = await this.openProvider(provider, this.cwd);
+          }
         } else if (this.options.newChat) {
           const provider = this.options.agent || this.config.defaultAgent || "codex";
           action = await this.newProvider(provider, this.cwd);
@@ -2734,12 +2848,20 @@ class PopupUi {
         },
         onRename: async (entry, title) => {
           if (entry.value?.type !== "chat") return null;
-          await this.hub.call("rename_chat", { chatId: entry.value.chatId, title }).catch(() => {});
+          try {
+            await this.hub.call("rename_chat", { chatId: entry.value.chatId, title });
+          } catch (error) {
+            this.notify(`acp-hub: rename failed: ${error.message || String(error)}`);
+          }
           return this.buildMenuPickerItems(await this.buildMenu());
         },
         onDelete: async (entry) => {
           if (entry.value?.type !== "chat") return null;
-          await this.hub.call("delete_chat", { chatId: entry.value.chatId }).catch(() => {});
+          try {
+            await this.hub.call("delete_chat", { chatId: entry.value.chatId });
+          } catch (error) {
+            this.notify(`acp-hub: delete failed: ${error.message || String(error)}`);
+          }
           return this.buildMenuPickerItems(await this.buildMenu());
         },
         onEvent: (message, controls) => {
@@ -4007,15 +4129,23 @@ class PopupUi {
       hint: "↑↓ move · type filters · Enter switch · ^E rename · ^D delete · Esc cancel",
       items,
       onRename: async (entry, title) => {
-        await this.hub.call("rename_chat", { chatId: entry.value.chatId, title }).catch(() => {});
-        if (entry.value.chatId === this.currentChat?.id) {
-          this.currentChat = { ...this.currentChat, title };
-          this.syncTmuxWindow(this.currentChat, { force: true });
+        try {
+          await this.hub.call("rename_chat", { chatId: entry.value.chatId, title });
+          if (entry.value.chatId === this.currentChat?.id) {
+            this.currentChat = { ...this.currentChat, title };
+            this.syncTmuxWindow(this.currentChat, { force: true });
+          }
+        } catch (error) {
+          this.notify(`acp-hub: rename failed: ${error.message || String(error)}`);
         }
         return this.buildChatsPickerItems();
       },
       onDelete: async (entry) => {
-        await this.hub.call("delete_chat", { chatId: entry.value.chatId }).catch(() => {});
+        try {
+          await this.hub.call("delete_chat", { chatId: entry.value.chatId });
+        } catch (error) {
+          this.notify(`acp-hub: delete failed: ${error.message || String(error)}`);
+        }
         return this.buildChatsPickerItems();
       },
     });
