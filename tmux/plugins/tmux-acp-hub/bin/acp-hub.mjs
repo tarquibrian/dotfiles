@@ -2606,6 +2606,7 @@ class PopupUi {
     this.liveTablePaintTimer = null;
     this.liveTablePaintPending = false;
     this.activePicker = null;
+    this.menuTextActive = false;
     this.menuFilters = {
       provider: "all",
       scope: "project",
@@ -2804,11 +2805,23 @@ class PopupUi {
     return items;
   }
 
+  // The text menu keeps a plain readline prompt even when a chat was opened
+  // earlier in this process (currentChat set); the flag scopes only the menu's
+  // own prompt, never nested chat loops.
+  async menuQuestion(prompt) {
+    this.menuTextActive = true;
+    try {
+      return await this.question(prompt);
+    } finally {
+      this.menuTextActive = false;
+    }
+  }
+
   async menuLoopText() {
     for (;;) {
       const menu = await this.buildMenu();
       this.renderMenu(menu);
-      const answer = (await this.question("open> ")).trim();
+      const answer = (await this.menuQuestion("open> ")).trim();
       if (!answer) continue;
       if (["q", "quit", "exit", "/exit"].includes(answer)) {
         this.closePopupClient();
@@ -4569,8 +4582,12 @@ class PopupUi {
   }
 
   canUseRawInput() {
+    // Gate on having an open chat, not on the launch mode: a chat opened from
+    // the popup menu (--mode menu) must get the same composer as --mode chat.
+    // The text-menu fallback keeps its plain readline prompt.
     return (
-      this.mode === "chat" &&
+      (this.mode === "chat" || Boolean(this.currentChat)) &&
+      !this.menuTextActive &&
       process.stdin.isTTY &&
       process.stdout.isTTY &&
       typeof process.stdin.setRawMode === "function" &&
