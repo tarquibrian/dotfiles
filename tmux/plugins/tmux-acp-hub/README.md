@@ -9,7 +9,12 @@ Fresh ACP-based agent hub for tmux popups.
   menu (new chat here per provider, or jump to a chat open in another project);
   when no chats exist anywhere it just creates one with the default provider.
 - `prefix+y`: open the native tmux ACP menu for the current project.
-- `prefix+M`: toggle the full popup ACP menu.
+- `prefix+M`: toggle the full popup ACP menu — an interactive list: type to
+  filter fzf-style, `↑`/`↓` (or `Ctrl+N`/`Ctrl+P`) move, `Enter` opens the
+  chat or creates one from a `+ New … chat` row, `Tab` toggles project/all
+  scope, `Ctrl+R` re-imports provider sessions, `Esc` clears the filter and
+  then closes. The list refreshes live while chats change state. Set
+  `ACP_HUB_INTERACTIVE_UI=0` for the old text menu.
 - `prefix+9`: open Codex for the current project.
 - `prefix+0`: open Claude for the current project.
 - `prefix+(`: create a new Codex chat for the current project.
@@ -56,7 +61,11 @@ later. The `prefix+s` switcher lists chats as
 - `/menu`: return to the agent/chat menu.
 - `/control`, `/cmd`, or `/panel`: open the tmux Command Center for the
   active chat.
-- `/chats`: list active and saved chats known by the daemon.
+- `/chats`: interactive chat switcher over the transcript area (type to
+  filter, Enter switches to that chat's window); falls back to a tmux menu.
+- `/model`, `/effort`, `/modes`, `/access` with no argument open the same
+  interactive picker with the current value marked `●`; tmux menus and text
+  output remain as fallbacks (`ACP_HUB_INTERACTIVE_UI=0` forces them).
 - `/compose`: write a multiline prompt; finish with a single `.` line.
 - `/edit`: write a prompt in `$VISUAL` or `$EDITOR`.
 - `/new <agent>`: create another ACP session for the current project.
@@ -159,8 +168,9 @@ see exact ids and values, or shortcuts such as `/model sonnet`,
 adapter. The config menu is actionable in tmux: selecting a value submits the
 matching hub action directly and updates tmux status without echoing a slash
 command into the chat input.
-`/model`, `/effort`, `/modes`, and `/access` open focused actionable menus when
-tmux is available, keeping long option lists out of the chat transcript.
+`/model`, `/effort`, `/modes`, and `/access` open focused interactive pickers
+over the transcript (tmux menus as fallback), keeping long option lists out of
+the chat transcript.
 
 `/access` is a thin alias layer over reported ACP modes/config. It does not
 grant OS permissions by itself; it maps friendly names to the provider's own
@@ -353,6 +363,7 @@ node ~/.config/tmux/plugins/tmux-acp-hub/tests/smoke.mjs
 node ~/.config/tmux/plugins/tmux-acp-hub/tests/render-stream.mjs
 node ~/.config/tmux/plugins/tmux-acp-hub/tests/render-width.mjs
 node ~/.config/tmux/plugins/tmux-acp-hub/tests/render-live-table.mjs
+node ~/.config/tmux/plugins/tmux-acp-hub/tests/picker.mjs
 ```
 
 `smoke.mjs` drives the daemon protocol against a fake ACP agent; `render-stream.mjs`

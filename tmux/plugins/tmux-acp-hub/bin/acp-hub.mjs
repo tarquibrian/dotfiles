@@ -718,6 +718,14 @@ class HubDaemon {
         case "unsubscribe":
           result = this.unsubscribe(client, params.chatId);
           break;
+        case "watch":
+          client.watchAll = true;
+          result = { ok: true };
+          break;
+        case "unwatch":
+          client.watchAll = false;
+          result = { ok: true };
+          break;
         case "send_prompt":
           result = await this.sendPrompt(params.chatId, params.text, params.attachments || []);
           break;
@@ -2123,7 +2131,9 @@ class HubDaemon {
   broadcast(chat, event) {
     this.scheduleTmuxSync(chat);
     for (const client of this.clients) {
-      if (!client.subscriptions.has(chat.id)) continue;
+      // Watchers (e.g. the interactive menu) get every chat's events so their
+      // list stays live without subscribing to each chat.
+      if (!client.watchAll && !client.subscriptions.has(chat.id)) continue;
       client.conn.send({ type: "event", ...event });
     }
   }
@@ -2406,6 +2416,56 @@ class HubRpcClient {
   }
 }
 
+// fzf-style filtering for interactive picker entries: every whitespace-
+// separated word must appear in the entry's search text. Section headers
+// (disabled entries) are dropped while a query is active so results read as a
+// flat list.
+function pickerFilterEntries(entries, query) {
+  const text = String(query || "").trim().toLowerCase();
+  if (!text) return entries;
+
+  const words = text.split(/\s+/);
+  return entries.filter((entry) => {
+    if (entry.disabled) return false;
+    const haystack = String(entry.searchText || stripAnsi(entry.label || "")).toLowerCase();
+    return words.every((word) => haystack.includes(word));
+  });
+}
+
+// Moves the picker selection by `delta`, skipping disabled section headers.
+// Returns the new index, or the first selectable index when the current one is
+// invalid; -1 when nothing is selectable.
+function pickerNextIndex(entries, index, delta) {
+  const selectable = entries.some((entry) => !entry.disabled);
+  if (!selectable) return -1;
+
+  if (index < 0 || index >= entries.length || entries[index]?.disabled) {
+    return entries.findIndex((entry) => !entry.disabled);
+  }
+
+  let next = index;
+  const step = delta >= 0 ? 1 : -1;
+  let remaining = Math.abs(delta);
+  while (remaining > 0) {
+    let probe = next + step;
+    while (probe >= 0 && probe < entries.length && entries[probe].disabled) probe += step;
+    if (probe < 0 || probe >= entries.length) break;
+    next = probe;
+    remaining -= 1;
+  }
+  return next;
+}
+
+function pickerValueEquals(left, right) {
+  if (left === right) return true;
+  if (!left || !right || typeof left !== "object" || typeof right !== "object") return false;
+  const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
+  for (const key of keys) {
+    if (left[key] !== right[key]) return false;
+  }
+  return true;
+}
+
 // Collects cursor movements and text into one atomic stdout write so tmux
 // repaints each UI update as a single frame instead of flickering through
 // intermediate states.
@@ -2477,6 +2537,7 @@ class PopupUi {
     this.liveTable = null;
     this.liveTablePaintTimer = null;
     this.liveTablePaintPending = false;
+    this.activePicker = null;
     this.menuFilters = {
       provider: "all",
       scope: "project",
@@ -2526,6 +2587,155 @@ class PopupUi {
   }
 
   async menuLoop() {
+    if (!this.pickerSupported()) return this.menuLoopText();
+
+    for (;;) {
+      let selection;
+      try {
+        selection = await this.runMenuPicker();
+      } catch (error) {
+        this.logLine(c("red", error.message || String(error)));
+        return this.menuLoopText();
+      }
+
+      if (!selection) {
+        this.closePopupClient();
+        return "exit";
+      }
+
+      try {
+        let action = "menu";
+        if (selection.type === "chat") {
+          action = await this.openChat(selection.chatId);
+        } else if (selection.type === "new") {
+          action = await this.newProvider(selection.provider, this.cwd);
+        } else if (selection.type === "provider") {
+          action = await this.openProvider(selection.provider, this.cwd);
+        }
+        if (action === "exit") return "exit";
+      } catch (error) {
+        this.notify(`acp-hub: ${error.message || String(error)}`);
+      }
+    }
+  }
+
+  async runMenuPicker() {
+    this.menuFilters.query = "";
+    const menu = await this.buildMenu();
+
+    let watched = false;
+    try {
+      await this.hub.call("watch");
+      watched = true;
+    } catch {
+      // Older daemon without watch support: menu still works, just not live.
+    }
+
+    let refreshTimer = null;
+    const scheduleRefresh = (controls) => {
+      if (refreshTimer) return;
+      refreshTimer = setTimeout(async () => {
+        refreshTimer = null;
+        try {
+          const fresh = await this.buildMenu();
+          const keep = controls.state.done
+            ? null
+            : pickerFilterEntries(controls.state.items, controls.state.query)[controls.state.index]?.value ?? null;
+          controls.replaceItems(this.buildMenuPickerItems(fresh), keep);
+        } catch {
+          // Menu refresh is best effort.
+        }
+      }, 200);
+      refreshTimer.unref?.();
+    };
+
+    try {
+      return await this.interactivePick({
+        title: `ACP Hub · ${projectName(this.cwd)}`,
+        hint: "↑↓ move · type filters · Enter open · Tab scope · Ctrl+R re-import · Esc close",
+        emptyText: "No chats match — Esc clears the filter",
+        items: this.buildMenuPickerItems(menu),
+        onTab: async () => {
+          this.menuFilters.scope = this.menuFilters.scope === "project" ? "all" : "project";
+          return this.buildMenuPickerItems(await this.buildMenu());
+        },
+        onRefresh: async () => {
+          await this.refreshSessions().catch(() => {});
+          return this.buildMenuPickerItems(await this.buildMenu());
+        },
+        onEvent: (message, controls) => {
+          if (message.type !== "chat_state" && message.type !== "chat_event") return;
+          scheduleRefresh(controls);
+        },
+      });
+    } finally {
+      if (refreshTimer) clearTimeout(refreshTimer);
+      if (watched) this.hub.call("unwatch").catch(() => {});
+    }
+  }
+
+  buildMenuPickerItems(menu) {
+    const items = [];
+    const chats = menu.visibleChats;
+    const local = chats.filter((chat) => chat.cwd === this.cwd);
+    const remote = chats.filter((chat) => chat.cwd !== this.cwd);
+
+    const chatEntry = (chat) => {
+      const stored = chat.active ? "" : c("dim", " · saved");
+      const title = truncateText(cleanInline(chat.title || chat.id), 48);
+      const meta = [chat.mode, chatConfigLabel(chat)].filter(Boolean).join(" · ");
+      return {
+        label: `${statusIndicator(chat.status)}  ${coloredProviderLabel(chat)}  ${c("bold", title)}${stored}${
+          meta ? `  ${c("dim", meta)}` : ""
+        }`,
+        searchText: [
+          chat.provider,
+          chat.providerLabel,
+          chat.projectName,
+          chat.title,
+          chat.status,
+          chat.cwd,
+          chat.sessionId,
+        ]
+          .filter(Boolean)
+          .join(" "),
+        value: { type: "chat", chatId: chat.id },
+      };
+    };
+
+    if (local.length) {
+      items.push({ label: c("bold", `${projectName(this.cwd)} · current project`), disabled: true });
+      for (const chat of local) items.push(chatEntry(chat));
+    }
+
+    items.push({ label: c("bold", "New chat"), disabled: true });
+    for (const agent of menu.agents) {
+      const isDefault = agent.id === this.config.defaultAgent;
+      items.push({
+        label: `${c("cyan", "+")} New ${agent.label || agent.id} chat${isDefault ? c("dim", " · default") : ""}`,
+        searchText: `new ${agent.id} ${agent.label || ""}`,
+        value: { type: "new", provider: agent.id },
+      });
+    }
+
+    const groups = new Map();
+    for (const chat of remote) {
+      if (!groups.has(chat.projectName)) groups.set(chat.projectName, []);
+      groups.get(chat.projectName).push(chat);
+    }
+    for (const [group, groupChats] of groups) {
+      items.push({ label: c("bold", group), disabled: true });
+      for (const chat of groupChats) items.push(chatEntry(chat));
+    }
+
+    if (this.menuFilters.scope === "project" && !remote.length) {
+      items.push({ label: c("dim", "Tab shows chats from all projects"), disabled: true });
+    }
+
+    return items;
+  }
+
+  async menuLoopText() {
     for (;;) {
       const menu = await this.buildMenu();
       this.renderMenu(menu);
@@ -2871,6 +3081,7 @@ class PopupUi {
           return "menu";
         }
         if (line === "/chats") {
+          if (await this.showChatsPicker()) continue;
           if (await this.showChatsMenu()) continue;
           await this.printChats();
           continue;
@@ -2896,6 +3107,7 @@ class PopupUi {
           continue;
         }
         if (line === "/modes" || line === "/mode") {
+          if (await this.showModesPicker()) continue;
           if (this.showModesPanel()) continue;
           this.textFallback("ACP modes menu unavailable", () => this.printModes());
           continue;
@@ -2905,6 +3117,7 @@ class PopupUi {
           continue;
         }
         if (line === "/access" || line === "/permissions") {
+          if (await this.showAccessPicker()) continue;
           if (this.showAccessPanel()) continue;
           this.textFallback("Access menu unavailable", () => this.printAccessHelp());
           continue;
@@ -2930,6 +3143,7 @@ class PopupUi {
           continue;
         }
         if (line === "/model") {
+          if (await this.showConfigOptionPicker("model", "Model")) continue;
           if (this.showConfigOptionPanel("model", "ACP Model")) continue;
           this.textFallback("ACP model menu unavailable", () => this.printConfigOption("model"));
           continue;
@@ -2939,6 +3153,7 @@ class PopupUi {
           continue;
         }
         if (line === "/effort") {
+          if (await this.showConfigOptionPicker("effort", "Effort")) continue;
           if (this.showConfigOptionPanel("effort", "ACP Effort")) continue;
           this.textFallback("ACP effort menu unavailable", () => this.printConfigOption("effort"));
           continue;
@@ -3624,6 +3839,164 @@ class PopupUi {
       this.notify(`acp-hub menu failed: ${error.message || String(error)}`);
       return false;
     }
+  }
+
+  async showChatsPicker() {
+    if (!this.pickerSupported() || !this.canPaintPinned()) return false;
+
+    const chats = (await this.hub.call("list_chats", { limit: 80 })).chats;
+    const visibleChats = this.orderChatsForDisplay(chats).slice(0, 40);
+    if (!visibleChats.length) return false;
+
+    const items = [];
+    let currentGroup = "";
+    for (const chat of visibleChats) {
+      const group =
+        chat.cwd === this.cwd ? `${chat.projectName} · current project` : chat.projectName;
+      if (group !== currentGroup) {
+        items.push({ label: c("bold", group), disabled: true });
+        currentGroup = group;
+      }
+
+      const stored = chat.active ? "" : c("dim", " · saved");
+      const title = truncateText(cleanInline(chat.title || chat.id), 44);
+      const meta = [chat.mode, chatConfigLabel(chat)].filter(Boolean).join(" · ");
+      items.push({
+        label: `${statusIndicator(chat.status)}  ${coloredProviderLabel(chat)}  ${c("bold", title)}${stored}${
+          meta ? `  ${c("dim", meta)}` : ""
+        }`,
+        searchText: [chat.provider, chat.projectName, chat.title, chat.status, chat.cwd]
+          .filter(Boolean)
+          .join(" "),
+        current: chat.id === this.currentChat?.id,
+        value: { cwd: chat.cwd, provider: chat.provider, chatId: chat.id },
+      });
+    }
+
+    const picked = await this.interactivePick({
+      title: "ACP Chats",
+      hint: "↑↓ move · type filters · Enter switch · Esc cancel",
+      items,
+    });
+
+    if (picked && picked.chatId !== this.currentChat?.id) {
+      this.switchToChatWindow(picked);
+    }
+    return true;
+  }
+
+  // Switching chats means selecting (or creating) that chat's tmux window;
+  // workspace.sh owns that logic, so run it through tmux.
+  switchToChatWindow({ cwd, provider, chatId }) {
+    const command = tmuxWorkspaceShellCommand(cwd, this.tmuxContext(), provider, chatId, "open");
+    try {
+      const child = spawn("tmux", ["run-shell", command], { stdio: "ignore" });
+      child.on("error", () => {});
+      child.unref?.();
+    } catch {
+      this.notify("acp-hub: failed to switch chat window");
+    }
+  }
+
+  async showConfigOptionPicker(configId, title) {
+    if (!this.pickerSupported() || !this.canPaintPinned()) return false;
+
+    const option = resolveConfigOption(this.currentChat?.configOptions || [], configId);
+    if (!option) return false;
+
+    const id = configOptionId(option);
+    const values = configOptionMenuValues(option);
+    if (!values.length) return false;
+
+    const items = values.map((entry) => ({
+      label: `${entry.value}${
+        entry.label && entry.label !== entry.value ? c("dim", ` · ${entry.label}`) : ""
+      }`,
+      searchText: `${entry.value} ${entry.label || ""}`,
+      current: configOptionValueMatches(option, entry.value),
+      value: entry.value,
+    }));
+
+    const picked = await this.interactivePick({
+      title: `${title} · ${this.currentChat?.providerLabel || this.currentChat?.provider || ""}`,
+      hint: "↑↓ move · Enter apply · Esc cancel",
+      items,
+    });
+
+    if (picked !== null) await this.applyConfigOption(id, picked);
+    return true;
+  }
+
+  async showModesPicker() {
+    if (!this.pickerSupported() || !this.canPaintPinned()) return false;
+
+    const modes = modeEntries(this.currentChat?.modes);
+    if (!modes.length) return false;
+
+    const items = modes.map((mode) => {
+      const id = mode.id || mode.modeId || mode.name || String(mode);
+      const label = mode.label || mode.title || mode.name || id;
+      return {
+        label: `${id}${label === id ? "" : c("dim", ` · ${label}`)}`,
+        searchText: `${id} ${label}`,
+        current: id === this.currentChat?.mode,
+        value: id,
+      };
+    });
+
+    const picked = await this.interactivePick({
+      title: `Mode · ${this.currentChat?.providerLabel || this.currentChat?.provider || ""}`,
+      hint: "↑↓ move · Enter apply · Esc cancel",
+      items,
+    });
+
+    if (picked !== null) await this.applyMode(picked);
+    return true;
+  }
+
+  async showAccessPicker() {
+    if (!this.pickerSupported() || !this.canPaintPinned()) return false;
+
+    const chat = this.currentChat;
+    if (!chat) return false;
+
+    const profiles = [
+      ["read-only", "Read-only / plan"],
+      ["agent", "Agent / default"],
+      ["full", "Full access / don't ask"],
+      ["plan", "Plan"],
+      ["auto", "Auto"],
+    ];
+
+    const items = [];
+    for (const [profile, label] of profiles) {
+      const target = resolveAccessTarget(chat, profile);
+      if (!target) continue;
+      const targetLabel =
+        target.kind === "mode" ? `mode=${target.value}` : `${target.configId}=${target.value}`;
+      const option =
+        target.kind === "mode" ? null : resolveConfigOption(chat.configOptions || [], target.configId);
+      const isCurrent =
+        target.kind === "mode"
+          ? target.value === chat.mode
+          : Boolean(option && configOptionValueMatches(option, target.value));
+      items.push({
+        label: `${label}  ${c("dim", targetLabel)}`,
+        searchText: `${profile} ${label} ${targetLabel}`,
+        current: isCurrent,
+        value: profile,
+      });
+    }
+    if (!items.length) return false;
+
+    const picked = await this.interactivePick({
+      title: `Access · ${chat.providerLabel || chat.provider || ""}`,
+      hint: "↑↓ move · Enter apply · Esc cancel",
+      items,
+    });
+
+    if (picked !== null) await this.applyAccess(picked);
+    return true;
   }
 
   async showChatsMenu() {
@@ -4790,6 +5163,12 @@ class PopupUi {
 
   repaintPinnedOutput(layout = this.rawInputLayout(this.rawInput)) {
     if (!process.stdout.isTTY) return;
+    if (this.activePicker) {
+      // The picker owns the output region; repaint it instead of the
+      // transcript (the transcript returns when the picker closes).
+      this.activePicker.repaint();
+      return;
+    }
 
     const outputRows = Math.max(0, layout.outputBottom);
     if (!outputRows) return;
@@ -4869,6 +5248,11 @@ class PopupUi {
     const lines = String(text).split("\n");
     lines.pop();
 
+    if (this.activePicker) {
+      // A picker owns the screen: buffer only; the close repaint catches up.
+      return;
+    }
+
     if (this.scrollOffsetRows > 0) {
       // Viewing history: keep the viewport still and count what arrived.
       let arrived = 0;
@@ -4941,6 +5325,233 @@ class PopupUi {
 
     this.clearScreen();
     this.renderRawInput();
+  }
+
+  pickerSupported() {
+    return Boolean(
+      process.stdin.isTTY &&
+        process.stdout.isTTY &&
+        typeof process.stdin.setRawMode === "function" &&
+        process.env.ACP_HUB_INTERACTIVE_UI !== "0",
+    );
+  }
+
+  // Full-viewport interactive list: arrows/Ctrl+N/Ctrl+P move, typing filters
+  // fzf-style, Enter resolves the highlighted entry's value, Esc clears the
+  // query first and cancels (null) second. Inside a chat it paints over the
+  // transcript region (composer stays); the transcript is repainted on close.
+  async interactivePick(config) {
+    if (!this.pickerSupported()) return null;
+
+    return new Promise((resolve) => {
+      const state = {
+        title: config.title || "Select",
+        hint: config.hint || "↑↓ move · type to filter · Enter select · Esc cancel",
+        emptyText: config.emptyText || "No matches",
+        items: config.items || [],
+        query: "",
+        index: -1,
+        scroll: 0,
+        done: false,
+        previousRawMode: process.stdin.isRaw,
+      };
+
+      const visible = () => pickerFilterEntries(state.items, state.query);
+
+      const ensureSelection = (entries, preferValue = null) => {
+        if (preferValue !== null) {
+          const preferred = entries.findIndex(
+            (entry) => !entry.disabled && pickerValueEquals(entry.value, preferValue),
+          );
+          if (preferred !== -1) {
+            state.index = preferred;
+            return;
+          }
+        }
+        const current = entries.findIndex((entry) => !entry.disabled && entry.current);
+        state.index =
+          current !== -1 ? current : pickerNextIndex(entries, state.index, 0);
+      };
+
+      const repaint = () => this.paintPicker(state, visible());
+
+      const replaceItems = (items, keepValue = null) => {
+        if (state.done) return;
+        state.items = items || [];
+        ensureSelection(visible(), keepValue);
+        repaint();
+      };
+
+      const finish = (value) => {
+        if (state.done) return;
+        state.done = true;
+        process.stdin.off("keypress", onKeypress);
+        if (typeof process.stdin.setRawMode === "function") {
+          process.stdin.setRawMode(Boolean(state.previousRawMode));
+        }
+        this.activePicker = null;
+        this.restorePickerBackdrop();
+        resolve(value);
+      };
+
+      const rebuildWith = (producer) => {
+        Promise.resolve()
+          .then(producer)
+          .then((items) => {
+            if (Array.isArray(items)) {
+              const keep = visible()[state.index]?.value ?? null;
+              replaceItems(items, keep);
+            }
+          })
+          .catch(() => {});
+      };
+
+      const onKeypress = (input, key = {}) => {
+        try {
+          if (key.ctrl && key.name === "c") {
+            finish(null);
+            return;
+          }
+          if (key.name === "escape") {
+            if (state.query) {
+              state.query = "";
+              ensureSelection(visible());
+              repaint();
+            } else {
+              finish(null);
+            }
+            return;
+          }
+          if (key.name === "return" || key.name === "enter") {
+            const entries = visible();
+            const entry = entries[state.index];
+            if (entry && !entry.disabled) finish(entry.value);
+            return;
+          }
+          if (key.name === "up" || (key.ctrl && key.name === "p")) {
+            state.index = pickerNextIndex(visible(), state.index, -1);
+            repaint();
+            return;
+          }
+          if (key.name === "down" || (key.ctrl && key.name === "n")) {
+            state.index = pickerNextIndex(visible(), state.index, 1);
+            repaint();
+            return;
+          }
+          if (key.name === "pageup" || key.name === "pagedown") {
+            const page = Math.max(1, this.pickerListCapacity() - 1);
+            state.index = pickerNextIndex(visible(), state.index, key.name === "pageup" ? -page : page);
+            repaint();
+            return;
+          }
+          if (key.name === "tab" && config.onTab) {
+            rebuildWith(config.onTab);
+            return;
+          }
+          if (key.ctrl && key.name === "r" && config.onRefresh) {
+            rebuildWith(config.onRefresh);
+            return;
+          }
+          if (key.name === "backspace") {
+            if (state.query) {
+              state.query = state.query.slice(0, -1);
+              ensureSelection(visible());
+            }
+            repaint();
+            return;
+          }
+          if (input && !key.ctrl && !key.meta && input >= " ") {
+            state.query += input;
+            ensureSelection(visible());
+            repaint();
+          }
+        } catch {
+          finish(null);
+        }
+      };
+
+      this.activePicker = {
+        repaint,
+        onEvent: config.onEvent ? (message) => config.onEvent(message, { replaceItems, state }) : null,
+      };
+
+      readlineTerminal.emitKeypressEvents(process.stdin);
+      process.stdin.setRawMode(true);
+      process.stdin.resume();
+      process.stdin.on("keypress", onKeypress);
+      ensureSelection(visible());
+      repaint();
+    });
+  }
+
+  pickerViewportRows() {
+    if (this.canPaintPinned()) return this.pinnedOutputRows();
+    return Math.max(6, process.stdout.rows || 24);
+  }
+
+  pickerListCapacity() {
+    // title + query + separator above, hint row below
+    return Math.max(1, this.pickerViewportRows() - 4);
+  }
+
+  paintPicker(state, entries) {
+    if (!process.stdout.isTTY) return;
+
+    const columns = Math.max(24, process.stdout.columns || 80);
+    const width = Math.max(1, columns - 1);
+    const viewportRows = this.pickerViewportRows();
+    const capacity = Math.max(1, viewportRows - 4);
+    const painter = new FramePainter();
+
+    const selectableCount = entries.filter((entry) => !entry.disabled).length;
+    const counter = c("dim", `${selectableCount} item${selectableCount === 1 ? "" : "s"}`);
+    const queryText = state.query || c("dim", "type to filter…");
+
+    if (state.index >= state.scroll + capacity) state.scroll = state.index - capacity + 1;
+    if (state.index !== -1 && state.index < state.scroll) state.scroll = state.index;
+    state.scroll = Math.max(0, Math.min(state.scroll, Math.max(0, entries.length - capacity)));
+
+    const writeRow = (row, content) => {
+      painter.to(0, row).clearLine();
+      if (content) painter.text(fitAnsiLine(content, width)).text(colors.reset || "");
+    };
+
+    writeRow(0, `${c("bold", state.title)}  ${counter}`);
+    writeRow(1, `${c("cyan", "❯")} ${queryText}`);
+    writeRow(2, c("dim", "─".repeat(Math.min(width, 96))));
+
+    for (let slot = 0; slot < capacity; slot += 1) {
+      const entry = entries[state.scroll + slot];
+      let content = "";
+      if (entry) {
+        if (entry.disabled) {
+          content = entry.label || "";
+        } else {
+          const selected = state.scroll + slot === state.index;
+          const marker = selected ? c("cyan", "❯ ") : "  ";
+          const currentMark = entry.current ? c("green", "● ") : "  ";
+          content = `${marker}${currentMark}${entry.label || ""}`;
+        }
+      } else if (slot === 0 && !entries.length) {
+        content = c("dim", `  ${state.emptyText}`);
+      }
+      writeRow(3 + slot, content);
+    }
+
+    writeRow(viewportRows - 1, c("dim", ` ${state.hint}`));
+
+    painter.to(2 + visibleLength(state.query), 1);
+    painter.flush();
+  }
+
+  restorePickerBackdrop() {
+    if (!process.stdout.isTTY) return;
+    if (this.canPaintPinned()) {
+      this.repaintPinnedOutput();
+      if (this.rawInput) this.renderRawInput();
+      return;
+    }
+    this.clearScreen();
   }
 
   resetTranscriptBuffer() {
@@ -5790,6 +6401,8 @@ class PopupUi {
     const delta = table.lineCount - table.paintedCount;
     table.paintedCount = table.lineCount;
 
+    if (this.activePicker) return;
+
     if (this.scrollOffsetRows > 0) {
       if (delta > 0) this.scrollNewRows += delta;
       if (this.rawInput) this.renderRawInput();
@@ -5892,6 +6505,10 @@ class PopupUi {
         options: message.params.options || [],
       };
       return;
+    }
+
+    if (this.activePicker?.onEvent) {
+      this.activePicker.onEvent(message);
     }
 
     if (message.type === "chat_state" && message.chat?.id === this.currentChat?.id) {
@@ -9347,9 +9964,9 @@ function tmuxConfirmActionCommand(cwd, context, action, chatId, prompt, value = 
   return tmuxConfirmCommand(context, prompt, tmuxActionCommand(cwd, context, action, chatId, value));
 }
 
-function tmuxRunWorkspace(cwd, context, provider = "", chatId = "", kind = "open") {
+function tmuxWorkspaceShellCommand(cwd, context, provider = "", chatId = "", kind = "open") {
   const script = path.join(PLUGIN_DIR, "scripts", "workspace.sh");
-  const command = [
+  return [
     "sh",
     shellQuote(script),
     shellQuote(cwd),
@@ -9360,7 +9977,10 @@ function tmuxRunWorkspace(cwd, context, provider = "", chatId = "", kind = "open
     shellQuote(chatId || ""),
     shellQuote(kind || ""),
   ].join(" ");
-  return `run-shell ${tmuxDoubleQuote(command)}`;
+}
+
+function tmuxRunWorkspace(cwd, context, provider = "", chatId = "", kind = "open") {
+  return `run-shell ${tmuxDoubleQuote(tmuxWorkspaceShellCommand(cwd, context, provider, chatId, kind))}`;
 }
 
 async function main() {
@@ -9414,4 +10034,10 @@ if (invokedDirectly) {
   });
 }
 
-export { PopupUi, renderMarkdownTable, hasPendingMarkdownTable };
+export {
+  PopupUi,
+  renderMarkdownTable,
+  hasPendingMarkdownTable,
+  pickerFilterEntries,
+  pickerNextIndex,
+};
