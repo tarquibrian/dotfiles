@@ -2952,12 +2952,21 @@ class PopupUi {
     const target = label ? `Connecting to ${c("bold", label)}…` : "Connecting…";
     let shown = false;
     let frame = 0;
+
+    // Single-line spinner instead of wiping the screen: on the last row of the
+    // pinned output region when the composer layout is active, otherwise in
+    // place on the current line.
+    const spinnerRow = () => (this.canPaintPinned() ? this.pinnedOutputRows() - 1 : null);
     const render = () => {
       shown = true;
       const glyph = COMPOSER_SPINNER_FRAMES[frame++ % COMPOSER_SPINNER_FRAMES.length];
-      readlineTerminal.cursorTo(process.stdout, 0, 0);
-      readlineTerminal.clearScreenDown(process.stdout);
-      process.stdout.write(`\n  ${c("cyan", glyph)} ${target}\n`);
+      const line = `  ${c("cyan", glyph)} ${target}`;
+      const row = spinnerRow();
+      const painter = new FramePainter();
+      if (row !== null) painter.to(0, row);
+      else painter.text("\r");
+      painter.clearLine().text(line);
+      painter.flush();
     };
     // Only surface the indicator when the call is actually slow (adapter spawn),
     // so fast already-running chats don't flash a connecting line.
@@ -2972,6 +2981,14 @@ class PopupUi {
     } finally {
       clearTimeout(delay);
       clearInterval(timer);
+      if (shown) {
+        const row = spinnerRow();
+        const painter = new FramePainter();
+        if (row !== null) painter.to(0, row);
+        else painter.text("\r");
+        painter.clearLine();
+        painter.flush();
+      }
     }
   }
 
