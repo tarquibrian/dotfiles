@@ -44,3 +44,29 @@ fi
 # Outside the ACP popup this is the normal tmux session chooser. Inside an
 # acp-* popup workspace it becomes the ACP chat/window chooser with live status.
 tmux bind-key s run-shell "sh \"$CURRENT_DIR/scripts/switcher.sh\" \"#{session_name}\" \"#{pane_id}\""
+
+SESSION_PREFIX="$(tmux show-option -gqv @acp_hub_session_prefix)"
+[ -n "$SESSION_PREFIX" ] || SESSION_PREFIX="acp"
+WORKSPACE_SESSION="$(tmux show-option -gqv @acp_hub_workspace_session)"
+[ -n "$WORKSPACE_SESSION" ] || WORKSPACE_SESSION="acp-hub"
+ACP_MATCH="#{||:#{m/r:^${SESSION_PREFIX}-,#{session_name}},#{==:#{session_name},$WORKSPACE_SESSION}}"
+
+# Inside ACP workspaces prefix+, renames the CHAT (daemon title + status-bar
+# label); window names stay canonical since they carry chat identity. Outside
+# it is the normal tmux window rename.
+tmux unbind-key -q ,
+tmux bind-key , if-shell -F "$ACP_MATCH" \
+  "command-prompt -I \"#{@acp_hub_title}\" -p \"Rename chat:\" \"run-shell 'sh $CURRENT_DIR/scripts/rename-chat.sh #{pane_id} \\\"%%\\\"'\"" \
+  "command-prompt -I \"#{window_name}\" \"rename-window -- '%%'\""
+
+# Inside ACP workspaces prefix+x / prefix+& open a close menu that states what
+# actually dies: killing the window only closes the view — the chat keeps
+# running in the daemon unless explicitly stopped or deleted.
+tmux unbind-key -q x
+tmux bind-key x if-shell -F "$ACP_MATCH" \
+  "run-shell \"sh $CURRENT_DIR/scripts/close-menu.sh #{pane_id}\"" \
+  "confirm-before -p \"kill-pane #P? (y/n)\" kill-pane"
+tmux unbind-key -q '&'
+tmux bind-key '&' if-shell -F "$ACP_MATCH" \
+  "run-shell \"sh $CURRENT_DIR/scripts/close-menu.sh #{pane_id}\"" \
+  "confirm-before -p \"kill-window #W? (y/n)\" kill-window"

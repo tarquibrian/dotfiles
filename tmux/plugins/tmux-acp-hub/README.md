@@ -22,6 +22,31 @@ Fresh ACP-based agent hub for tmux popups.
 - `prefix+s`: outside the popup, open normal tmux sessions; inside `acp-*`,
   open the tmux tree selector for valid ACP chats/windows, sorted by name with
   project, provider, status, mode, title, and status detail.
+- `prefix+,`: inside an ACP workspace, rename the **chat** (daemon title +
+  status-bar label); outside, the normal tmux window rename.
+- `prefix+x` / `prefix+&`: inside an ACP workspace, open a close menu — close
+  the window (chat keeps running), stop the chat (adapter off, stays saved),
+  delete the chat permanently, or plain kill-pane. Outside, the normal tmux
+  kill confirmations.
+
+## Chats, windows, and the daemon
+
+A chat is **not** a pane or a window: it lives in the background daemon (the
+ACP adapter process plus the transcript) and is persisted in the registry.
+Each tmux window inside the hidden `acp-*` workspace is only a **view** onto
+one chat, and the pane inside it runs a disposable UI client. Consequences:
+
+- Killing a pane or window (`prefix+x`, `prefix+&`) closes the view; the chat
+  keeps running and stays in every menu. Reopen it and the transcript replays.
+- The transcript is persisted (last 200 events) with the session metadata, so
+  it also survives daemon restarts (`acp-hub.mjs stop`) — restored chats
+  replay their saved transcript even when the adapter cannot reload history.
+- Window *names* (`project-hash-provider…`) are internal identity and are
+  auto-restored if changed; the label you see in the status bar comes from the
+  chat title. That is why `prefix+,` inside the workspace renames the chat
+  instead of the window.
+- Splitting panes inside a chat window is plain tmux; extra panes are not
+  chats.
 
 The old `tmux-agent-hub` directory is left installed as a rollback path. The ACP
 hub owns the active bindings while it is loaded from `tmux/conf.d/20-plugins.conf`.

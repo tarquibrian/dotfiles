@@ -9352,6 +9352,50 @@ async function runTmuxToggleMenu(args) {
   process.stdout.write("menu");
 }
 
+// prefix+x / prefix+& inside an ACP workspace: killing a window only closes
+// the client view — the chat keeps running in the daemon. This menu makes
+// those semantics explicit instead of letting tmux's kill prompts imply the
+// chat is being destroyed.
+async function runTmuxCloseMenu(args) {
+  const context = {
+    session: "",
+    client: "",
+    pane: typeof args.pane === "string" ? args.pane : "",
+  };
+  context.client = tmuxPaneFormat(context.pane, "#{client_name}") || "";
+
+  const chatId = tmuxPaneFormat(context.pane, "#{@acp_hub_chat_id}");
+  const title = tmuxPaneFormat(context.pane, "#{@acp_hub_title}") || "ACP window";
+  const cwd = tmuxPaneFormat(context.pane, "#{@acp_hub_project_path}") || process.cwd();
+
+  const items = [
+    { label: "Close window · chat keeps running", key: "w", command: "kill-window" },
+  ];
+
+  if (chatId) {
+    items.push({
+      label: "Stop chat · adapter off, stays saved",
+      key: "s",
+      command: tmuxActionCommand(cwd, context, "close", chatId, ""),
+    });
+    items.push({ separator: true });
+    items.push({
+      label: "Delete chat · permanent",
+      key: "D",
+      command: tmuxConfirmActionCommand(cwd, context, "delete", chatId, "Delete this chat permanently? (y/n)"),
+    });
+  }
+
+  items.push({ separator: true });
+  items.push({ label: "Kill pane · tmux default", key: "x", command: "kill-pane" });
+
+  const result = displayTmuxMenu(`Close · ${truncateText(cleanInline(title), 32)}`, items, context);
+  if (!result.ok) {
+    tmuxDisplayMessage(context, `acp-hub: close menu failed: ${result.error || "unknown error"}`);
+    process.exitCode = 1;
+  }
+}
+
 async function runTmuxPanel(args) {
   const cwd = resolveProjectRoot(path.resolve(args.cwd || process.cwd()));
   const context = {
@@ -10409,6 +10453,9 @@ async function main() {
       break;
     case "tmux-toggle-menu":
       await runTmuxToggleMenu(args);
+      break;
+    case "tmux-close-menu":
+      await runTmuxCloseMenu(args);
       break;
     case "tmux-panel":
       await runTmuxPanel(args);
