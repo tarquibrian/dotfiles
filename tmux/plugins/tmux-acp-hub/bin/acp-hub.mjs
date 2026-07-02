@@ -66,8 +66,19 @@ const COMPOSER_INPUT_SIDE_PADDING = 1;
 const COMPOSER_META_SIDE_PADDING = 1;
 const COMPOSER_MARKER_WIDTH = 2;
 const COMPOSER_INPUT_VERTICAL_PADDING = 0;
+const COMPOSER_BOX_SIDE_WIDTH = 2;
 const COMPOSER_SPINNER_INTERVAL_MS = 180;
 const LIVE_TABLE_PAINT_MS = 40;
+const COMPOSER_PLACEHOLDER = "Write a message · / commands · @ files";
+
+const PROVIDER_ACCENT_CODES = { claude: 170, codex: 43 };
+const PROVIDER_ACCENT_FALLBACK = 39;
+
+function providerAccentSeq(provider) {
+  if (!process.stdout.isTTY) return "";
+  const code = PROVIDER_ACCENT_CODES[normalizeToken(provider)] || PROVIDER_ACCENT_FALLBACK;
+  return `\x1b[38;5;${code}m`;
+}
 const MAX_ATTACHMENT_CHIP_ROWS = 2;
 const FILE_MENTION_LIMIT = 3000;
 const FILE_MENTION_CACHE_MS = 15000;
@@ -5302,7 +5313,11 @@ class PopupUi {
     const layout = this.rawInputLayout(session);
     const view = this.rawInputMultilineViewport(session, layout.inputWidth, layout.inputRows);
     const row = view.rows[view.cursorRow] || { prefix: "" };
-    painter.to(visibleLength(row.prefix) + view.cursorColumn, layout.inputRow + view.cursorRow);
+    const borderOffset = layout.boxed ? COMPOSER_BOX_SIDE_WIDTH : 0;
+    painter.to(
+      borderOffset + visibleLength(row.prefix) + view.cursorColumn,
+      layout.inputRow + view.cursorRow,
+    );
   }
 
   scrollTranscript(deltaRows) {
@@ -5604,45 +5619,58 @@ class PopupUi {
     }
   }
 
+  // The rounded composer box costs two border rows; small popups fall back to
+  // the flat divider layout so the transcript keeps enough room.
+  shouldUseBoxedComposer(rows = process.stdout.rows || 24) {
+    return rows >= 15 && process.env.ACP_HUB_COMPOSER_BOX !== "0";
+  }
+
   rawInputLayout(session = this.rawInput) {
     const rows = Math.max(10, process.stdout.rows || 24);
     const columns = Math.max(24, process.stdout.columns || 80);
+    const boxed = this.shouldUseBoxedComposer(rows) && session?.pinned !== false;
     const attachmentRows = this.rawAttachmentRowCount(columns);
-    const inputRows = this.rawInputRowCount(session, this.rawInputTextWidth(session, columns));
+    const inputRows = this.rawInputRowCount(session, this.rawInputTextWidth(session, columns, boxed));
     const hintRows = this.rawHintRowCount(session);
     const inputPadRows = COMPOSER_INPUT_VERTICAL_PADDING;
-    const composerHeight = attachmentRows + inputRows + inputPadRows * 2 + 2 + hintRows;
+    // Flat chrome: divider + footer. Boxed chrome: top border + bottom border + footer.
+    const chromeRows = boxed ? 3 : 2;
+    const composerHeight = attachmentRows + inputRows + inputPadRows * 2 + chromeRows + hintRows;
     const outputBottom = Math.max(1, rows - composerHeight);
-    const dividerRow = rows - composerHeight;
-    const attachmentRow = rows - composerHeight + 1;
-    const inputPadTopRow = attachmentRow + attachmentRows;
+    const attachmentRow = rows - composerHeight;
+    const dividerRow = attachmentRow + attachmentRows;
+    const inputPadTopRow = dividerRow + 1;
     const inputRow = inputPadTopRow + inputPadRows;
     const inputPadBottomRow = inputRow + inputRows;
-    const footerRow = inputPadBottomRow + inputPadRows;
+    const boxBottomRow = boxed ? inputPadBottomRow + inputPadRows : null;
+    const footerRow = boxed ? boxBottomRow + 1 : inputPadBottomRow + inputPadRows;
     const hintRow = hintRows ? footerRow + 1 : null;
 
     return {
       rows,
       columns,
+      boxed,
       attachmentRows,
       hintRows,
       inputPadRows,
       attachmentRow,
       inputPadTopRow,
-      inputWidth: this.rawInputTextWidth(session, columns),
+      inputWidth: this.rawInputTextWidth(session, columns, boxed),
       inputRows,
       inputPadBottomRow,
       outputBottom,
       dividerRow,
+      boxBottomRow,
       inputRow,
       footerRow,
       hintRow,
       composerRows: [
-        dividerRow,
         ...Array.from({ length: attachmentRows }, (_, index) => attachmentRow + index),
+        dividerRow,
         ...Array.from({ length: inputPadRows }, (_, index) => inputPadTopRow + index),
         ...Array.from({ length: inputRows }, (_, index) => inputRow + index),
         ...Array.from({ length: inputPadRows }, (_, index) => inputPadBottomRow + index),
+        ...(boxed ? [boxBottomRow] : []),
         footerRow,
         ...(hintRows ? [hintRow] : []),
       ],
@@ -5654,10 +5682,18 @@ class PopupUi {
     return Math.max(MIN_COMPOSER_INPUT_ROWS, Math.min(MAX_COMPOSER_INPUT_ROWS, rows));
   }
 
-  rawInputTextWidth(session = this.rawInput, columns = process.stdout.columns || 80) {
+  rawInputTextWidth(
+    session = this.rawInput,
+    columns = process.stdout.columns || 80,
+    boxed = this.shouldUseBoxedComposer() && session?.pinned !== false,
+  ) {
     const safeColumns = Math.max(1, Math.max(24, columns) - 1);
     if (session?.pinned !== false) {
-      return Math.max(8, safeColumns - COMPOSER_INPUT_SIDE_PADDING - COMPOSER_MARKER_WIDTH);
+      const borderColumns = boxed ? COMPOSER_BOX_SIDE_WIDTH * 2 : 0;
+      return Math.max(
+        8,
+        safeColumns - borderColumns - COMPOSER_INPUT_SIDE_PADDING - COMPOSER_MARKER_WIDTH,
+      );
     }
     const promptWidth = visibleLength(session?.prompt || "");
     return Math.max(8, safeColumns - promptWidth);
@@ -5704,6 +5740,11 @@ class PopupUi {
   }
 
   renderPinnedRawInput(session, layout = this.rawInputLayout(session)) {
+    if (layout.boxed) {
+      this.renderBoxedComposer(session, layout);
+      return;
+    }
+
     const columns = layout.columns;
     const safeColumns = Math.max(1, columns - 1);
     const inputWidth =
@@ -5713,12 +5754,12 @@ class PopupUi {
     const hint = this.inputHint(session.line);
     const painter = new FramePainter();
 
-    painter.to(0, layout.dividerRow).text(fitAnsiLine(this.composerDividerLine(safeColumns), safeColumns));
-
     const attachmentRows = wrapAttachmentChips(this.pendingAttachments, safeColumns);
     for (let index = 0; index < layout.attachmentRows; index += 1) {
       painter.to(0, layout.attachmentRow + index).text(fitAnsiLine(attachmentRows[index] || "", safeColumns));
     }
+
+    painter.to(0, layout.dividerRow).text(fitAnsiLine(this.composerDividerLine(safeColumns), safeColumns));
 
     for (let index = 0; index < layout.inputPadRows; index += 1) {
       painter.to(0, layout.inputPadTopRow + index).text(inputComposerLine("", safeColumns));
@@ -5743,6 +5784,99 @@ class PopupUi {
 
     const cursorRow = view.rows[view.cursorRow] || { prefix: "" };
     painter.to(visibleLength(cursorRow.prefix) + view.cursorColumn, layout.inputRow + view.cursorRow);
+    painter.flush();
+    this.lastRawInputLayout = layout;
+  }
+
+  // Border color: provider accent in neutral states; attention states take
+  // over the whole frame (permission/auth yellow, error red).
+  composerBorderSeq() {
+    if (!process.stdout.isTTY) return "";
+    const status = normalizeToken(this.currentChat?.status || "");
+    if (this.pendingPermission || status === "permission" || status === "auth") return "\x1b[33m";
+    if (status === "error") return "\x1b[31m";
+    return providerAccentSeq(this.currentChat?.provider);
+  }
+
+  boxedComposerTitle() {
+    const chat = this.currentChat || {};
+    const status = this.composerStatusLabelStyled(chat.status || "idle");
+    const provider = coloredProviderLabel(chat);
+    const badges = this.composerBadges(chat, chat.status || "idle")
+      .map((badge) => c("yellow", badge))
+      .join(" ");
+    const main = [status, provider].filter(Boolean).join(` ${c("dim", "·")} `);
+    return `${main}${badges ? `  ${badges}` : ""}`;
+  }
+
+  renderBoxedComposer(session, layout) {
+    const safeColumns = Math.max(1, layout.columns - 1);
+    const interiorWidth = Math.max(4, safeColumns - COMPOSER_BOX_SIDE_WIDTH * 2);
+    const inputWidth = layout.inputWidth || Math.max(8, interiorWidth - 3);
+    const view = this.rawInputMultilineViewport(session, inputWidth, layout.inputRows);
+    const border = this.composerBorderSeq();
+    const reset = colors.reset || "";
+    const edge = (text) => `${border}${text}${reset}`;
+    const painter = new FramePainter();
+
+    const attachmentRows = wrapAttachmentChips(this.pendingAttachments, safeColumns);
+    for (let index = 0; index < layout.attachmentRows; index += 1) {
+      painter
+        .to(0, layout.attachmentRow + index)
+        .clearLine()
+        .text(fitAnsiLine(attachmentRows[index] || "", safeColumns));
+    }
+
+    // Top border with the embedded title: ╭─ <title> ───╮
+    const rawTitle = this.boxedComposerTitle();
+    const title = truncateAnsiText(rawTitle, Math.max(4, safeColumns - 8));
+    const fill = Math.max(0, safeColumns - 5 - visibleLength(title));
+    painter
+      .to(0, layout.dividerRow)
+      .clearLine()
+      .text(`${edge("╭─")} ${title} ${edge(`${"─".repeat(fill)}╮`)}`);
+
+    for (let index = 0; index < layout.inputRows; index += 1) {
+      const row = view.rows[index] || { prefix: "  ", text: "" };
+      const interior = inputComposerLine(`${row.prefix}${row.text}`, interiorWidth, row.placeholder);
+      painter
+        .to(0, layout.inputRow + index)
+        .clearLine()
+        .text(`${edge("│")} ${interior} ${edge("│")}`);
+    }
+
+    // Bottom border; wrapped-input overflow counters sit inside it.
+    const overflowParts = [];
+    if (view.hiddenAbove) overflowParts.push(`↑ ${view.hiddenAbove} more`);
+    if (view.hiddenBelow) overflowParts.push(`↓ ${view.hiddenBelow} more`);
+    painter.to(0, layout.boxBottomRow).clearLine();
+    if (overflowParts.length) {
+      const label = overflowParts.join(" · ");
+      const left = Math.max(0, safeColumns - 5 - visibleLength(label));
+      painter.text(
+        `${edge(`╰${"─".repeat(left)}`)} ${c("dim", label)} ${edge("─╯")}`,
+      );
+    } else {
+      painter.text(edge(`╰${"─".repeat(Math.max(0, safeColumns - 2))}╯`));
+    }
+
+    painter
+      .to(0, layout.footerRow)
+      .clearLine()
+      .text(fitAnsiLine(this.composerMetaLine(this.composerFooter()), safeColumns));
+
+    if (layout.hintRows) {
+      painter
+        .to(0, layout.hintRow)
+        .clearLine()
+        .text(c("dim", fitPlainLine(this.composerMetaLine(this.inputHint(session.line)), safeColumns)));
+    }
+
+    const cursorRow = view.rows[view.cursorRow] || { prefix: "" };
+    painter.to(
+      COMPOSER_BOX_SIDE_WIDTH + visibleLength(cursorRow.prefix) + view.cursorColumn,
+      layout.inputRow + view.cursorRow,
+    );
     painter.flush();
     this.lastRawInputLayout = layout;
   }
@@ -5791,7 +5925,7 @@ class PopupUi {
     if (this.rawInput?.pasteActive) badges.push("[PASTE]");
     if (this.rawInput?.searchActive) badges.push("[SEARCH]");
     if (this.scrollOffsetRows > 0) {
-      badges.push(this.scrollNewRows > 0 ? `[SCROLL +${this.scrollNewRows} new]` : "[SCROLL]");
+      badges.push(this.scrollNewRows > 0 ? `[↑ ${this.scrollNewRows} new · PgDn]` : "[↑ SCROLL]");
     }
 
     return badges;
@@ -5926,21 +6060,27 @@ class PopupUi {
     });
 
     if (!line) {
-      rows[0] = { prefix: this.rawInputPrefix("❯ "), text: "message", cursorColumn: 0, placeholder: true };
+      rows[0] = {
+        prefix: this.rawInputPrefix(this.inputMarker()),
+        text: COMPOSER_PLACEHOLDER,
+        cursorColumn: 0,
+        placeholder: true,
+      };
     }
 
     return {
       rows,
       cursorRow: Math.max(0, Math.min(maxRows - 1, cursorLine - start)),
       cursorColumn: rows[Math.max(0, Math.min(maxRows - 1, cursorLine - start))]?.cursorColumn || 0,
+      hiddenAbove: start,
+      hiddenBelow: Math.max(0, visualLines.length - end),
     };
   }
 
-  rawInputRowPrefix(segment, index, offset, start, end, totalRows) {
-    if (start > 0 && offset === 0) return this.rawInputPrefix("^ ", "dim");
-    if (end < totalRows && offset === end - start - 1) return this.rawInputPrefix("v ", "dim");
+  rawInputRowPrefix(segment, index) {
+    // Overflow is signalled by ↑/↓ counters in the box border, not by prefix
+    // markers, so every row after the first just aligns under the marker.
     if (index === 0) return this.rawInputPrefix(this.inputMarker());
-    if (segment.wrapIndex > 0) return this.rawInputPrefix("  ", "dim");
     return this.rawInputPrefix("  ");
   }
 
@@ -7430,12 +7570,14 @@ function sameRawInputLayout(left, right) {
   const keys = [
     "rows",
     "columns",
+    "boxed",
     "attachmentRows",
     "hintRows",
     "inputPadRows",
     "inputRows",
     "outputBottom",
     "dividerRow",
+    "boxBottomRow",
     "attachmentRow",
     "inputPadTopRow",
     "inputRow",

@@ -184,11 +184,16 @@ The main project directory is always the session `cwd`. Command Center
 `additionalDirectories` for restore/load flows when the adapter supports them.
 
 The chat input uses a pinned raw terminal composer when TTY support is
-available. The chat transcript scrolls above a fixed bottom input section with a
-divider, input row, and metadata footer such as
+available. The chat transcript scrolls above a rounded composer box: the top
+border embeds the status (with an animated spinner while working), the provider
+name, and any badges; the border is tinted with the provider's accent color and
+switches to yellow for permission/auth and red for error states. Below the box
+sits a metadata footer such as
 `gpt-5.5 xhigh · 45k/200k (23%) $0.12 · auto · ~/.config`; when the ACP adapter
 reports model, reasoning, access, permission, or mode values the footer uses
-those values. When the adapter sends ACP `usage_update` events, the footer adds
+those values. When the input wraps beyond six rows, the bottom border shows
+`↑ N more` / `↓ N more` counters. On popups shorter than 15 rows — or with
+`ACP_HUB_COMPOSER_BOX=0` — the composer falls back to the flat divider layout. When the adapter sends ACP `usage_update` events, the footer adds
 a context-window segment (`used/size (percent)`) and the cumulative session cost
 when reported. If
 the current mode changes behavior materially, the divider also shows compact
@@ -196,10 +201,12 @@ badges such as `[PLAN]`, `[READ-ONLY]`, `[FULL-ACCESS]`, or `[ACCEPT-EDITS]`.
 Chats with extra workspace roots show a `+N roots` footer segment. Pending
 prompt files render as compact chips such as `[Image #1 screen.png]` and
 `[File #1 notes.md]` above the input, while the footer shows attachment count
-and total size. The composer has a subtle compact shaded input area and uses
-`❯` as the input marker. It grows up to six visual rows as the
-prompt grows, and supports multiline input with `Ctrl+J`, `Alt/Option+J`, or
-`Alt/Option+Enter` for a newline while plain `Enter` sends. While the agent is
+and total size. The composer has a subtle compact shaded input area, uses a provider-tinted
+`❯` as the input marker, and shows
+`Write a message · / commands · @ files` as the empty placeholder. It grows up
+to six visual rows as the prompt grows, and supports multiline input with
+`Ctrl+J`, `Alt/Option+J`, or `Alt/Option+Enter` for a newline while plain
+`Enter` sends. While the agent is
 responding or working, the composer divider shows an animated status spinner.
 Sending a prompt while a turn is still active queues it instead of erroring: the
 footer shows an `N queued` segment and the queued prompts are dispatched in order
