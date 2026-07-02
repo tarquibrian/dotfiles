@@ -64,7 +64,7 @@ the **whole border** to the semantic color.
 
 | Group      | Set |
 |------------|-----|
-| status     | `●` idle · `◐` busy (static) · spinner `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏` (animated) · `◌` starting · `⏸` permission · `⊘` auth · `✗` error · `○` stopped · `·` saved |
+| status     | `●` idle · `◐` busy (static) · spinner `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏` (animated) · `◌` starting · `⏸` permission · `⊘` auth · `✗` error · `⚠` warning · `○` stopped · `·` saved |
 | plan       | `✓` done · `▸` in progress · `·` pending · `⊘` skipped |
 | markers    | `❯` input/selection/user-echo · `│` echo continuation · `●` current value (pickers) · `•` bullet · `└` `├` tree |
 | borders    | `╭ ─ ╮ │ ╰ ╯` composer box · `─` section divider · `━` table header rule |

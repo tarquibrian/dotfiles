@@ -3030,7 +3030,9 @@ class PopupUi {
 
     this.pendingPermission = result.pendingPermission || null;
     if (this.pendingPermission) {
-      this.logLine(c("yellow", "Pending permission request — use /allow <n> or /deny"));
+      this.logLine(
+        `${c("yellow", "▎")} ${c("yellow", "⏸ Pending permission request")}  ${c("dim", "/allow <n> · /deny")}`,
+      );
     }
 
     return this.chatLoop();
@@ -3068,15 +3070,21 @@ class PopupUi {
   }
 
   printChatTitle(chat) {
-    const mode = chat.mode ? c("dim", ` · ${chat.mode}`) : "";
-    const title =
-      chat.title && chat.title !== chat.id ? `  ${c("bold", cleanInline(chat.title))}` : "";
-    this.logLine(
-      `${coloredProviderLabel(chat)} ${c("dim", "::")} ${c("bold", chat.projectName)}  ${statusIndicator(
-        chat.status,
-      )}${mode}${title}`,
-      { recordTranscript: false },
-    );
+    const accent = providerAccentSeq(chat.provider);
+    const reset = colors.reset || "";
+    const glyph = accent ? `${accent}${statusGlyph(chat.status)}${reset}` : statusGlyph(chat.status);
+    const dot = c("dim", "·");
+    const title = chat.title && chat.title !== chat.id ? cleanInline(chat.title) : "";
+    const status =
+      chat.status && chat.status !== "idle" ? c(statusColorName(chat.status), chat.status) : "";
+    const parts = [
+      `${glyph} ${coloredProviderLabel(chat)}`,
+      c("bold", chat.projectName),
+      title ? c("bold", title) : "",
+      chat.mode ? c("dim", chat.mode) : "",
+      status,
+    ].filter(Boolean);
+    this.logLine(parts.join(` ${dot} `), { recordTranscript: false });
     if (this.showInternalEvents) this.logLine(c("dim", chat.cwd), { recordTranscript: false });
     this.logLine("", { recordTranscript: false });
   }
@@ -6044,9 +6052,14 @@ class PopupUi {
   }
 
   formatSubmittedBlock(text) {
+    // Provider-tinted rail so each chat's user turns carry its accent.
+    const accent = providerAccentSeq(this.currentChat?.provider);
+    const reset = colors.reset || "";
+    const rail = (glyph) =>
+      accent ? `${accent}${colors.bold || ""}${glyph}${reset}` : c("cyan", c("bold", glyph));
     return String(text || "")
       .split("\n")
-      .map((line, index) => `${c("cyan", c("bold", index === 0 ? "❯" : "│"))} ${c("bold", line)}`)
+      .map((line, index) => `${rail(index === 0 ? "❯" : "│")} ${c("bold", line)}`)
       .join("\n");
   }
 
@@ -6908,9 +6921,9 @@ class PopupUi {
       case "system":
         if (options.replay && event.text?.startsWith("Starting ")) return;
         if (event.level === "error") {
-          this.logLine(c("red", `\n[error] ${event.text}`));
+          this.logLine(c("red", `\n✗ ${event.text}`));
         } else if (event.level === "warn") {
-          this.logLine(c("yellow", `\n[warn] ${event.text}`));
+          this.logLine(c("yellow", `\n⚠ ${event.text}`));
         } else if (this.showInternalEvents) {
           this.logLine(c("dim", `[${event.level || "info"}] ${event.text}`));
         }
@@ -6954,7 +6967,7 @@ class PopupUi {
         }
         break;
       case "error":
-        this.logLine(c("red", `\n[error] ${event.text}`));
+        this.logLine(c("red", `\n✗ ${event.text}`));
         break;
       case "raw_update":
         if (this.showInternalEvents) {
@@ -7030,7 +7043,13 @@ class PopupUi {
     const kind = event.kind || "";
     const failed = /fail|error|denied|rejected|cancelled/i.test(status);
 
-    if (this.showInternalEvents || this.activityMode === "debug" || failed) {
+    if (failed && !this.showInternalEvents && this.activityMode !== "debug") {
+      this.logLine(`\n${c("red", "✗")} ${c("red", status)} ${kind} ${cleanInline(title)}`);
+      if (event.summary) this.logLine(c("dim", event.summary));
+      return;
+    }
+
+    if (this.showInternalEvents || this.activityMode === "debug") {
       const color = failed ? "red" : "yellow";
       this.logLine(`\n${c(color, "[tool]")} ${status} ${kind} ${title}`);
       if (event.summary) this.logLine(c("dim", event.summary));
@@ -7059,7 +7078,7 @@ class PopupUi {
 
     if (this.lastActivityGroup !== group) {
       this.logLine("");
-      this.logLine(`${c("bold", "•")} ${c("bold", group)}`);
+      this.logLine(`${c("green", "●")} ${c("bold", group)}`);
       this.lastActivityGroup = group;
       this.activityGroupLineCount = 0;
     }
@@ -7191,18 +7210,23 @@ class PopupUi {
     this.notify(`tool activity ${next}`);
   }
 
+  // Permission is the one block that stops the agent, so it gets the
+  // strongest flat treatment: a yellow rail card.
   renderPermission(event) {
     const tool = event.toolCall || {};
+    const rail = c("yellow", "▎");
+    const title = tool.title || tool.toolCallId || "Agent request";
     this.logLine("");
-    this.logLine(c("yellow", `[permission] ${tool.title || tool.toolCallId || "Agent request"}`));
-    if (tool.kind) this.logLine(c("dim", `kind: ${tool.kind}`));
+    this.logLine(`${rail} ${c("yellow", `⏸ Permission · ${cleanInline(title)}`)}${
+      tool.kind ? `  ${c("dim", tool.kind)}` : ""
+    }`);
 
     const options = event.options || [];
-    options.forEach((option, index) => {
-      this.logLine(`${index + 1}. ${option.name} ${c("dim", option.kind || option.optionId)}`);
-    });
-
-    this.logLine(c("dim", "Use /allow <n> or /deny"));
+    const choices = options
+      .map((option, index) => `${c("bold", String(index + 1))} ${option.name}`)
+      .join("   ");
+    if (choices) this.logLine(`${rail} ${choices}`);
+    this.logLine(`${rail} ${c("dim", "/allow <n> · /deny")}`);
   }
 
   async answerPermission(line, intent) {
@@ -8654,9 +8678,10 @@ function formatProviderCommand(command) {
 }
 
 function planMarker(status) {
-  if (status === "completed") return c("green", "x");
-  if (status === "in_progress") return c("yellow", ">");
-  return c("dim", "-");
+  if (status === "completed") return c("green", "✓");
+  if (status === "in_progress") return c("yellow", "▸");
+  if (status === "skipped" || status === "cancelled") return c("dim", "⊘");
+  return c("dim", "·");
 }
 
 async function buildPromptContent(chat, text, attachments = []) {
@@ -9767,9 +9792,10 @@ function buildNewChatPanelItems(agents, context, cwd) {
 }
 
 function planMenuMarker(status) {
-  if (status === "completed") return "[x]";
-  if (status === "in_progress") return "[~]";
-  return "[ ]";
+  if (status === "completed") return "✓";
+  if (status === "in_progress") return "▸";
+  if (status === "skipped" || status === "cancelled") return "⊘";
+  return "·";
 }
 
 function buildMcpPanelItems(chat, context) {
