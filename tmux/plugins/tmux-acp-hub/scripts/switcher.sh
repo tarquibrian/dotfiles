@@ -9,12 +9,13 @@ TARGET_PANE="${2:-}"
 
 if is_acp_session "$CURRENT_SESSION"; then
   provider="#{?#{@acp_hub_provider_short},#{@acp_hub_provider_short},#{?#{@acp_hub_provider_label},#{@acp_hub_provider_label},#{@acp_hub_provider}}}"
+  icon="#{?#{@acp_hub_provider_icon},#{@acp_hub_provider_icon},$provider}"
   glyph="#{?#{@acp_hub_status_glyph},#{@acp_hub_status_glyph} ,}"
   title="#{?#{@acp_hub_title},#{@acp_hub_title},#{window_name}}"
   meta="#{?#{@acp_hub_mode},#{@acp_hub_mode}  ,}#{?#{@acp_hub_model},#{@acp_hub_model} ,}#{?#{@acp_hub_effort},#{@acp_hub_effort}  ,}#{?#{@acp_hub_plan},steps #{@acp_hub_plan},}"
   status_style="#{?#{==:#{@acp_hub_status},error},#[fg=red],#{?#{==:#{@acp_hub_status},idle},#[fg=green],#{?#{==:#{@acp_hub_status},responding},#[fg=green],#{?#{==:#{@acp_hub_status},permission},#[fg=yellow],#{?#{==:#{@acp_hub_status},auth},#[fg=yellow],#{?#{==:#{@acp_hub_status},starting},#[fg=cyan],#[fg=colour244]}}}}}}"
   provider_style="#{?#{==:#{@acp_hub_provider},claude},#[fg=colour170],#{?#{==:#{@acp_hub_provider},codex},#[fg=colour43],#[fg=colour39]}}"
-  format="$status_style$glyph#{@acp_hub_status}#[default]  $provider_style#[bold]$provider#[default]  #[bold]$title#[default]   #[fg=colour244]$meta#[default]"
+  format="$provider_style$icon#[default] #[bold]$title#[default]  $status_style$glyph#{@acp_hub_status}#[default]  #[fg=colour244]$meta#[default]"
   prefix="$(tmux_option @acp_hub_session_prefix acp)"
   global_session="$(acp_global_session_name)"
 

@@ -65,6 +65,7 @@ the **whole border** to the semantic color.
 | Group      | Set |
 |------------|-----|
 | status     | `●` idle · `◐` busy (static) · spinner `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏` (animated) · `◌` starting · `⏸` permission · `⊘` auth · `✗` error · `⚠` warning · `○` stopped · `·` saved |
+| provider   | `❋` Claude · `⬡` Codex · `◆` other — accent-colored, overridable per agent via `icon` in agents.json. Chat labels read icon → title → info everywhere; the tmux status bar shows the status glyph only when the chat needs attention |
 | plan       | `✓` done · `▸` in progress · `·` pending · `⊘` skipped |
 | markers    | `❯` input/selection/user-echo · `│` echo continuation · `●` current value (pickers) · `•` bullet · `└` `├` tree |
 | borders    | `╭ ─ ╮ │ ╰ ╯` composer box · `─` section divider · `━` table header rule |

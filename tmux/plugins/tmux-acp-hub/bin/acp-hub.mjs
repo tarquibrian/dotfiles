@@ -76,6 +76,26 @@ const COMPOSER_PLACEHOLDER = "Write a message · / commands · @ files";
 const PROVIDER_ACCENT_CODES = { claude: 170, codex: 43 };
 const PROVIDER_ACCENT_FALLBACK = 39;
 
+// Plain-Unicode provider marks (no Nerd Font required): Anthropic's starburst,
+// OpenAI's hexagon. Overridable per agent with an `icon` field in agents.json.
+const PROVIDER_ICONS = { claude: "❋", codex: "⬡" };
+const PROVIDER_ICON_FALLBACK = "◆";
+
+function providerIconFor(provider, chat = null) {
+  if (chat?.providerIcon) return chat.providerIcon;
+  return PROVIDER_ICONS[normalizeToken(provider)] || PROVIDER_ICON_FALLBACK;
+}
+
+function resolvedAgentIcon(config, provider) {
+  return config?.agents?.[provider]?.icon || providerIconFor(provider);
+}
+
+function coloredProviderIcon(chat) {
+  const icon = providerIconFor(chat?.provider, chat);
+  const accent = providerAccentSeq(chat?.provider);
+  return accent ? `${accent}${icon}${colors.reset || ""}` : icon;
+}
+
 function providerAccentSeq(provider) {
   if (!process.stdout.isTTY) return "";
   const code = PROVIDER_ACCENT_CODES[normalizeToken(provider)] || PROVIDER_ACCENT_FALLBACK;
@@ -374,6 +394,7 @@ function agentEntries(config) {
   return Object.entries(config.agents || {}).map(([id, agent]) => ({
     id,
     label: agent.label || id,
+    icon: agent.icon || "",
     command: agent.command,
     args: Array.isArray(agent.args) ? agent.args : [],
   }));
@@ -2281,6 +2302,7 @@ class HubDaemon {
       id: record.id,
       provider: record.provider,
       providerLabel: record.providerLabel,
+      providerIcon: resolvedAgentIcon(this.config, record.provider),
       cwd: record.cwd,
       projectName: record.projectName,
       title: record.title,
@@ -2313,6 +2335,7 @@ class HubDaemon {
       id: chat.id,
       provider: chat.provider,
       providerLabel: chat.providerLabel,
+      providerIcon: resolvedAgentIcon(this.config, chat.provider),
       cwd: chat.cwd,
       projectName: chat.projectName,
       title: chat.title,
@@ -2730,7 +2753,7 @@ class PopupUi {
       const title = truncateText(cleanInline(chat.title || chat.id), 48);
       const meta = [chat.mode, chatConfigLabel(chat)].filter(Boolean).join(" · ");
       return {
-        label: `${statusIndicator(chat.status)}  ${coloredProviderLabel(chat)}  ${c("bold", title)}${stored}${
+        label: `${coloredProviderIcon(chat)} ${c("bold", title)}${stored}  ${statusIndicator(chat.status)}${
           meta ? `  ${c("dim", meta)}` : ""
         }`,
         searchText: [
@@ -2756,8 +2779,9 @@ class PopupUi {
     items.push({ label: c("bold", "New chat"), disabled: true });
     for (const agent of menu.agents) {
       const isDefault = agent.id === this.config.defaultAgent;
+      const icon = coloredProviderIcon({ provider: agent.id, providerIcon: agent.icon });
       items.push({
-        label: `${c("cyan", "+")} New ${agent.label || agent.id} chat${isDefault ? c("dim", " · default") : ""}`,
+        label: `${icon} New ${agent.label || agent.id} chat${isDefault ? c("dim", " · default") : ""}`,
         searchText: `new ${agent.id} ${agent.label || ""}`,
         value: { type: "new", provider: agent.id },
       });
@@ -3104,15 +3128,12 @@ class PopupUi {
   }
 
   printChatTitle(chat) {
-    const accent = providerAccentSeq(chat.provider);
-    const reset = colors.reset || "";
-    const glyph = accent ? `${accent}${statusGlyph(chat.status)}${reset}` : statusGlyph(chat.status);
     const dot = c("dim", "·");
     const title = chat.title && chat.title !== chat.id ? cleanInline(chat.title) : "";
     const status =
       chat.status && chat.status !== "idle" ? c(statusColorName(chat.status), chat.status) : "";
     const parts = [
-      `${glyph} ${coloredProviderLabel(chat)}`,
+      `${coloredProviderIcon(chat)} ${coloredProviderLabel(chat)}`,
       c("bold", chat.projectName),
       title ? c("bold", title) : "",
       chat.mode ? c("dim", chat.mode) : "",
@@ -3932,7 +3953,7 @@ class PopupUi {
       const title = truncateText(cleanInline(chat.title || chat.id), 44);
       const meta = [chat.mode, chatConfigLabel(chat)].filter(Boolean).join(" · ");
       items.push({
-        label: `${statusIndicator(chat.status)}  ${coloredProviderLabel(chat)}  ${c("bold", title)}${stored}${
+        label: `${coloredProviderIcon(chat)} ${c("bold", title)}${stored}  ${statusIndicator(chat.status)}${
           meta ? `  ${c("dim", meta)}` : ""
         }`,
         searchText: [chat.provider, chat.projectName, chat.title, chat.status, chat.cwd]
@@ -4096,7 +4117,7 @@ class PopupUi {
       const session = shortSession(chat.sessionId);
       const config = chatConfigLabel(chat);
       items.push({
-        label: `${chat.provider} ${chat.status}/${active}${config ? ` ${config}` : ""} ${title}${session ? ` ${session}` : ""}`,
+        label: `${providerIconFor(chat.provider, chat)} ${title} · ${chat.status}/${active}${config ? ` · ${config}` : ""}${session ? ` ${session}` : ""}`,
         command: tmuxRunWorkspace(chat.cwd, context, chat.provider, chat.id),
       });
     }
@@ -5865,7 +5886,7 @@ class PopupUi {
   boxedComposerTitle() {
     const chat = this.currentChat || {};
     const status = this.composerStatusLabelStyled(chat.status || "idle");
-    const provider = coloredProviderLabel(chat);
+    const provider = `${coloredProviderIcon(chat)} ${coloredProviderLabel(chat)}`;
     const badges = this.composerBadges(chat, chat.status || "idle")
       .map((badge) => c("yellow", badge))
       .join(" ");
@@ -5996,7 +6017,7 @@ class PopupUi {
 
   composerTitleStyled() {
     const chat = this.currentChat || {};
-    const provider = coloredProviderLabel(chat);
+    const provider = `${coloredProviderIcon(chat)} ${coloredProviderLabel(chat)}`;
     const status = chat.status || "idle";
     const badges = this.composerBadges(chat, status).map((badge) => c("yellow", badge));
     return [provider, this.composerStatusLabelStyled(status), ...badges].filter(Boolean).join(" ");
@@ -9260,7 +9281,7 @@ async function runTmuxMenu(args) {
       const active = chat.active ? "live" : "saved";
       const title = truncateText(chat.title || chat.id, 42);
       add(
-        `${chat.provider} ${chat.status}/${active} ${title}`,
+        `${providerIconFor(chat.provider, chat)} ${title} · ${chat.status}/${active}`,
         "",
         tmuxRunWorkspace(cwd, context, chat.provider, chat.id),
       );
@@ -9308,7 +9329,7 @@ async function runTmuxToggleMenu(args) {
   for (const chat of localChats.slice(0, 4)) {
     const status = chat.active ? chat.status || "idle" : "saved";
     items.push({
-      label: `Open here · ${chat.provider} ${status} · ${truncateText(cleanInline(chat.title || chat.id), 32)}`,
+      label: `${providerIconFor(chat.provider, chat)} ${truncateText(cleanInline(chat.title || chat.id), 32)} · ${status}`,
       key: "",
       command: tmuxRunWorkspace(cwd, context, chat.provider, chat.id, "open"),
     });
@@ -9321,7 +9342,7 @@ async function runTmuxToggleMenu(args) {
   orderedAgents.forEach((agent, index) => {
     const suffix = agent.id === defaultAgent ? " · default" : "";
     items.push({
-      label: `New ${agent.label || agent.id} chat here${suffix}`,
+      label: `${agent.icon || providerIconFor(agent.id)} New ${agent.label || agent.id} chat here${suffix}`,
       key: index < 9 ? String(index + 1) : "",
       command: tmuxRunWorkspace(cwd, context, agent.id, "", "open"),
     });
@@ -9336,7 +9357,7 @@ async function runTmuxToggleMenu(args) {
     for (const chat of remoteChats) {
       const status = chat.active ? chat.status || "idle" : "saved";
       items.push({
-        label: `${chat.projectName} · ${chat.provider} ${status} · ${truncateText(cleanInline(chat.title || chat.id), 28)}`,
+        label: `${providerIconFor(chat.provider, chat)} ${truncateText(cleanInline(chat.title || chat.id), 28)} · ${chat.projectName} · ${status}`,
         key: "",
         command: tmuxRunWorkspace(chat.cwd, context, chat.provider, chat.id, "open"),
       });
@@ -10177,6 +10198,7 @@ function tmuxWindowOptionValues(chat) {
     "@acp_hub_provider": chat.provider || "",
     "@acp_hub_provider_label": chat.providerLabel || chat.provider || "",
     "@acp_hub_provider_short": compactProviderLabel(chat.providerLabel || chat.provider || ""),
+    "@acp_hub_provider_icon": providerIconFor(chat.provider, chat),
     "@acp_hub_chat_id": chat.id || "",
     "@acp_hub_session_id": chat.sessionId || "",
     "@acp_hub_project_path": chat.cwd || "",
@@ -10257,31 +10279,7 @@ function syncTmuxChatMetadata(context, chat) {
   const target = tmuxPaneFormat(context?.pane || "", "#{window_id}") || context?.pane || "";
   if (!target) return;
 
-  const values = {
-    "@acp_hub_provider": chat.provider || "",
-    "@acp_hub_provider_label": chat.providerLabel || chat.provider || "",
-    "@acp_hub_provider_short": compactProviderLabel(chat.providerLabel || chat.provider || ""),
-    "@acp_hub_chat_id": chat.id || "",
-    "@acp_hub_session_id": chat.sessionId || "",
-    "@acp_hub_project_path": chat.cwd || "",
-    "@acp_hub_project_name": chat.projectName || projectName(chat.cwd || ""),
-    "@acp_hub_status": chat.status || "",
-    "@acp_hub_status_glyph": statusGlyph(chat.status),
-    "@acp_hub_status_detail": compactTmuxText(chat.statusDetail || ""),
-    "@acp_hub_mode": chat.mode || "",
-    "@acp_hub_model": compactTmuxText(chat.model || chatModel(chat) || ""),
-    "@acp_hub_effort": compactTmuxText(chat.effort || chatEffort(chat) || ""),
-    "@acp_hub_plan": planProgressLabel(chat),
-    "@acp_hub_title": compactTmuxText(chat.title || chat.id || ""),
-    "@acp_hub_active": chat.active ? "live" : "stored",
-    "@acp_hub_updated_at": chat.updatedAt || "",
-  };
-
-  for (const [key, value] of Object.entries(values)) {
-    spawnSync("tmux", ["set-window-option", "-t", target, "-q", key, String(value)], {
-      stdio: "ignore",
-    });
-  }
+  setTmuxWindowOptions(tmuxWindowOptionValues(chat), target);
 }
 
 function isAcpPane(context) {

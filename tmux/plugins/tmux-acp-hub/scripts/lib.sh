@@ -219,8 +219,15 @@ set_window_metadata() {
     status_detail="Opening ACP menu"
   fi
 
+  case "$provider" in
+    claude) provider_icon="❋" ;;
+    codex) provider_icon="⬡" ;;
+    *) provider_icon="◆" ;;
+  esac
+
   tmux set-window-option -t "$target" -q @acp_hub_provider "$provider"
   tmux set-window-option -t "$target" -q @acp_hub_provider_short "$provider_short"
+  tmux set-window-option -t "$target" -q @acp_hub_provider_icon "$provider_icon"
   tmux set-window-option -t "$target" -q @acp_hub_chat_id "$chat_id"
   tmux set-window-option -t "$target" -q @acp_hub_action "$action"
   tmux set-window-option -t "$target" -q @acp_hub_project_path "$project_path"
@@ -267,10 +274,13 @@ set_workspace_metadata() {
   tmux set-option -t "$session" -q @acp_hub_parent_client "$parent_client"
   tmux set-option -t "$session" -q @acp_hub_parent_pane "$parent_pane"
 
-  # Inside the ACP workspace, show readable chat labels in the status bar
-  # (glyph + provider + renameable title) instead of the canonical window name.
+  # Inside the ACP workspace, show minimal chat labels in the status bar:
+  # provider icon (accent-colored), renameable title, and a status glyph only
+  # when the chat needs attention (busy/permission/auth/error) — idle is quiet.
   acp_provider_style="#{?#{==:#{@acp_hub_provider},claude},#[fg=colour170],#{?#{==:#{@acp_hub_provider},codex},#[fg=colour43],#[fg=colour39]}}"
-  acp_window_status_format=" #{?#{@acp_hub_status_glyph},#{@acp_hub_status_glyph} ,}#{?#{@acp_hub_provider_short},$acp_provider_style#{@acp_hub_provider_short}#[default] ,}#{?#{@acp_hub_title},#{@acp_hub_title},#W} "
+  acp_icon="#{?#{@acp_hub_provider_icon},#{@acp_hub_provider_icon},#{@acp_hub_provider_short}}"
+  acp_attention="#{?#{m/r:^(responding|thinking|working|planning|starting|cancelling|permission|auth|error)$,#{@acp_hub_status}}, #{?#{==:#{@acp_hub_status},error},#[fg=red],#{?#{m/r:^(permission|auth)$,#{@acp_hub_status}},#[fg=yellow],#[fg=cyan]}}#{@acp_hub_status_glyph}#[default],}"
+  acp_window_status_format=" $acp_provider_style$acp_icon#[default] #{?#{@acp_hub_title},#{@acp_hub_title},#W}$acp_attention "
   tmux set-option -t "$session" -q window-status-format "$acp_window_status_format"
   tmux set-option -t "$session" -q window-status-current-format "$acp_window_status_format"
   tmux set-option -t "$session" -q window-status-separator ""
