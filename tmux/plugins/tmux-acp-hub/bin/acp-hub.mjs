@@ -5653,10 +5653,14 @@ class PopupUi {
     // Flat chrome: divider + footer. Boxed chrome: top border + bottom border,
     // then either the footer or the autocomplete dropdown.
     const chromeRows = boxed ? (dropdownRows ? 2 : 3) : 2;
+    // One blank row between the transcript and the box so responses never sit
+    // glued to the top border (skipped in the flat layout: rows are scarce).
+    const gapRows = boxed ? 1 : 0;
     const composerHeight =
-      attachmentRows + inputRows + inputPadRows * 2 + chromeRows + dropdownRows + hintRows;
+      attachmentRows + inputRows + inputPadRows * 2 + chromeRows + dropdownRows + hintRows + gapRows;
     const outputBottom = Math.max(1, rows - composerHeight);
-    const attachmentRow = rows - composerHeight;
+    const gapRow = gapRows ? rows - composerHeight : null;
+    const attachmentRow = rows - composerHeight + gapRows;
     const dividerRow = attachmentRow + attachmentRows;
     const inputPadTopRow = dividerRow + 1;
     const inputRow = inputPadTopRow + inputPadRows;
@@ -5679,6 +5683,7 @@ class PopupUi {
       inputRows,
       inputPadBottomRow,
       outputBottom,
+      gapRow,
       dividerRow,
       boxBottomRow,
       dropdown,
@@ -5688,6 +5693,7 @@ class PopupUi {
       footerRow,
       hintRow,
       composerRows: [
+        ...(gapRow !== null ? [gapRow] : []),
         ...Array.from({ length: attachmentRows }, (_, index) => attachmentRow + index),
         dividerRow,
         ...Array.from({ length: inputPadRows }, (_, index) => inputPadTopRow + index),
@@ -5842,6 +5848,10 @@ class PopupUi {
     const reset = colors.reset || "";
     const edge = (text) => `${border}${text}${reset}`;
     const painter = new FramePainter();
+
+    if (layout.gapRow !== null) {
+      painter.to(0, layout.gapRow).clearLine();
+    }
 
     const attachmentRows = wrapAttachmentChips(this.pendingAttachments, safeColumns);
     for (let index = 0; index < layout.attachmentRows; index += 1) {
@@ -7772,6 +7782,7 @@ function sameRawInputLayout(left, right) {
     "inputPadRows",
     "inputRows",
     "outputBottom",
+    "gapRow",
     "dividerRow",
     "boxBottomRow",
     "dropdownRows",

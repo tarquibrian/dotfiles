@@ -43,13 +43,15 @@ const session = (line = "") => ({ pinned: true, line, cursor: line.length });
   const ui = makeUi();
   const layout = ui.rawInputLayout(session(""));
   assert.equal(layout.boxed, true, "boxed on 30 rows");
-  // 1 input row + top border + bottom border + footer = 4 rows of composer
-  assert.equal(layout.outputBottom, 30 - 4);
+  // gap + 1 input row + top border + bottom border + footer = 5 composer rows
+  assert.equal(layout.outputBottom, 30 - 5);
+  assert.equal(layout.gapRow, 25, "blank gap row between transcript and box");
   assert.equal(layout.dividerRow, 26, "top border row");
   assert.equal(layout.inputRow, 27);
   assert.equal(layout.boxBottomRow, 28);
   assert.equal(layout.footerRow, 29);
   assert.ok(layout.composerRows.includes(layout.boxBottomRow), "bottom border cleared on layout change");
+  assert.ok(layout.composerRows.includes(layout.gapRow), "gap row cleared on layout change");
   // interior loses 4 columns to the borders vs the flat layout
   const flatWidth = ui.rawInputTextWidth(session(""), 100, false);
   assert.equal(layout.inputWidth, flatWidth - 4);
