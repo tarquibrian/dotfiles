@@ -51,6 +51,7 @@ const DRAFTS_PATH = path.join(HUB_DIR, "drafts.json");
 const INPUT_HISTORY_PATH = path.join(HUB_DIR, "input-history.json");
 const PASTES_DIR = path.join(HUB_DIR, "pastes");
 const HISTORY_LIMIT = 300;
+const HISTORY_PERSIST_LIMIT = 200;
 const INPUT_HISTORY_LIMIT = 200;
 const DRAFT_SAVE_DEBOUNCE_MS = 200;
 const INPUT_HISTORY_SAVE_DEBOUNCE_MS = 300;
@@ -942,7 +943,7 @@ class HubDaemon {
       startedAt: input.startedAt || now,
       updatedAt: input.updatedAt || now,
       additionalDirectories: input.additionalDirectories || [],
-      history: [],
+      history: Array.isArray(input.history) ? [...input.history] : [],
       peer: null,
       process: null,
       turnActive: false,
@@ -1742,6 +1743,9 @@ class HubDaemon {
       effort: raw.effort || raw.configValues?.effort || raw.configValues?.reasoning || null,
       source: raw.source || "local",
       usage: raw.usage || null,
+      // Transcript events survive daemon restarts; without this a restart
+      // "lost" every conversation even though the session itself restored.
+      history: Array.isArray(raw.history) ? raw.history.slice(-HISTORY_PERSIST_LIMIT) : [],
     };
   }
 
@@ -1766,6 +1770,7 @@ class HubDaemon {
       effort: chatEffort(chat),
       source: options.source || "local",
       usage: chat.usage || null,
+      history: (chat.history || []).slice(-HISTORY_PERSIST_LIMIT),
     });
 
     this.registry.set(record.id, record);
@@ -1832,6 +1837,8 @@ class HubDaemon {
       updatedAt: session.updatedAt || nowIso(),
       additionalDirectories: session.additionalDirectories || [],
       source: options.source || "agent-list",
+      // A provider-side listing knows nothing about our transcript; keep it.
+      history: this.registry.get(chatIdFor(provider, cwd, session.sessionId))?.history || [],
     });
 
     this.registry.set(record.id, record);
@@ -2148,6 +2155,15 @@ class HubDaemon {
       chat.history.splice(0, chat.history.length - HISTORY_LIMIT);
     }
     chat.updatedAt = enriched.at;
+
+    // Keep the persisted transcript current (registry writes are debounced).
+    const record = this.registry.get(chat.id);
+    if (record) {
+      record.history = chat.history.slice(-HISTORY_PERSIST_LIMIT);
+      record.updatedAt = enriched.at;
+      this.saveRegistry();
+    }
+
     this.persistState();
     this.broadcast(chat, {
       type: "chat_event",
