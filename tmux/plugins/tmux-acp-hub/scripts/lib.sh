@@ -179,6 +179,13 @@ cleanup_workspace_windows() {
         [![:alnum:]]*) cleanup_desired="$cleanup_canonical" ;;
       esac
 
+      # A window still named "menu" that now hosts a chat view (a chat was
+      # opened from the picker in that window) must give the name back, or
+      # prefix+M keeps landing on the chat instead of a fresh menu.
+      if [ -z "$cleanup_desired" ] && [ "$cleanup_window_name" = "menu" ] && [ "$cleanup_action" != "menu" ]; then
+        cleanup_desired="$cleanup_canonical"
+      fi
+
       if [ -z "$cleanup_desired" ] && [ "$cleanup_action" = "new" ]; then
         case "$cleanup_window_name" in
           "$cleanup_canonical"-[0-9]*-*) cleanup_desired="$cleanup_canonical" ;;
