@@ -11,9 +11,11 @@ Fresh ACP-based agent hub for tmux popups.
 - `prefix+y`: open the native tmux ACP menu for the current project.
 - `prefix+M`: toggle the full popup ACP menu — an interactive list: type to
   filter fzf-style, `↑`/`↓` (or `Ctrl+N`/`Ctrl+P`) move, `Enter` opens the
-  chat or creates one from a `+ New … chat` row, `Tab` toggles project/all
-  scope, `Ctrl+R` re-imports provider sessions, `Esc` clears the filter and
-  then closes. The list refreshes live while chats change state. Set
+  chat or creates one from a `New … chat` row, `Tab` toggles project/all
+  scope, `Ctrl+R` re-imports provider sessions, `Ctrl+E` renames the
+  highlighted chat inline, `Ctrl+D` pressed twice deletes it permanently
+  (the list refreshes in place), `Esc` clears the filter and then closes.
+  The list refreshes live while chats change state. Set
   `ACP_HUB_INTERACTIVE_UI=0` for the old text menu.
 - `prefix+9`: open Codex for the current project.
 - `prefix+0`: open Claude for the current project.
@@ -91,7 +93,9 @@ and tmux menus follow the same order.
 - `/control`, `/cmd`, or `/panel`: open the tmux Command Center for the
   active chat.
 - `/chats`: interactive chat switcher over the transcript area (type to
-  filter, Enter switches to that chat's window); falls back to a tmux menu.
+  filter, Enter switches to that chat's window, `Ctrl+E` renames, `Ctrl+D`
+  twice deletes — the open chat itself is protected; use `/delete` for it);
+  falls back to a tmux menu.
 - `/model`, `/effort`, `/modes`, `/access` with no argument open the same
   interactive picker with the current value marked `●`; tmux menus and text
   output remain as fallbacks (`ACP_HUB_INTERACTIVE_UI=0` forces them).

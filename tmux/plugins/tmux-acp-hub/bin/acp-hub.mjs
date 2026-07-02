@@ -2721,7 +2721,7 @@ class PopupUi {
     try {
       return await this.interactivePick({
         title: `ACP Hub · ${projectName(this.cwd)}`,
-        hint: "↑↓ move · type filters · Enter open · Tab scope · Ctrl+R re-import · Esc close",
+        hint: "↑↓ move · type filters · Enter open · Tab scope · ^E rename · ^D delete · Esc close",
         emptyText: "No chats match — Esc clears the filter",
         items: this.buildMenuPickerItems(menu),
         onTab: async () => {
@@ -2730,6 +2730,16 @@ class PopupUi {
         },
         onRefresh: async () => {
           await this.refreshSessions().catch(() => {});
+          return this.buildMenuPickerItems(await this.buildMenu());
+        },
+        onRename: async (entry, title) => {
+          if (entry.value?.type !== "chat") return null;
+          await this.hub.call("rename_chat", { chatId: entry.value.chatId, title }).catch(() => {});
+          return this.buildMenuPickerItems(await this.buildMenu());
+        },
+        onDelete: async (entry) => {
+          if (entry.value?.type !== "chat") return null;
+          await this.hub.call("delete_chat", { chatId: entry.value.chatId }).catch(() => {});
           return this.buildMenuPickerItems(await this.buildMenu());
         },
         onEvent: (message, controls) => {
@@ -2769,6 +2779,9 @@ class PopupUi {
           .filter(Boolean)
           .join(" "),
         value: { type: "chat", chatId: chat.id },
+        canRename: true,
+        canDelete: true,
+        renameInitial: cleanInline(chat.title || ""),
       };
     };
 
@@ -3945,12 +3958,9 @@ class PopupUi {
     }
   }
 
-  async showChatsPicker() {
-    if (!this.pickerSupported() || !this.canPaintPinned()) return false;
-
+  async buildChatsPickerItems() {
     const chats = (await this.hub.call("list_chats", { limit: 80 })).chats;
     const visibleChats = this.orderChatsForDisplay(chats).slice(0, 40);
-    if (!visibleChats.length) return false;
 
     const items = [];
     let currentGroup = "";
@@ -3962,6 +3972,7 @@ class PopupUi {
         currentGroup = group;
       }
 
+      const isCurrent = chat.id === this.currentChat?.id;
       const stored = chat.active ? "" : c("dim", " · saved");
       const title = truncateText(cleanInline(chat.title || chat.id), 44);
       const meta = [chat.mode, chatConfigLabel(chat)].filter(Boolean).join(" · ");
@@ -3972,15 +3983,41 @@ class PopupUi {
         searchText: [chat.provider, chat.projectName, chat.title, chat.status, chat.cwd]
           .filter(Boolean)
           .join(" "),
-        current: chat.id === this.currentChat?.id,
+        current: isCurrent,
+        canRename: true,
+        // The open chat is deleted with /delete (it needs the return-to-menu
+        // flow); everything else can be pruned right from the list.
+        canDelete: !isCurrent,
+        renameInitial: cleanInline(chat.title || ""),
         value: { cwd: chat.cwd, provider: chat.provider, chatId: chat.id },
       });
     }
 
+    return items;
+  }
+
+  async showChatsPicker() {
+    if (!this.pickerSupported() || !this.canPaintPinned()) return false;
+
+    const items = await this.buildChatsPickerItems();
+    if (!items.length) return false;
+
     const picked = await this.interactivePick({
       title: "ACP Chats",
-      hint: "↑↓ move · type filters · Enter switch · Esc cancel",
+      hint: "↑↓ move · type filters · Enter switch · ^E rename · ^D delete · Esc cancel",
       items,
+      onRename: async (entry, title) => {
+        await this.hub.call("rename_chat", { chatId: entry.value.chatId, title }).catch(() => {});
+        if (entry.value.chatId === this.currentChat?.id) {
+          this.currentChat = { ...this.currentChat, title };
+          this.syncTmuxWindow(this.currentChat, { force: true });
+        }
+        return this.buildChatsPickerItems();
+      },
+      onDelete: async (entry) => {
+        await this.hub.call("delete_chat", { chatId: entry.value.chatId }).catch(() => {});
+        return this.buildChatsPickerItems();
+      },
     });
 
     if (picked && picked.chatId !== this.currentChat?.id) {
@@ -5472,6 +5509,9 @@ class PopupUi {
         index: -1,
         scroll: 0,
         done: false,
+        renaming: null,
+        renameText: "",
+        confirmDelete: null,
         previousRawMode: process.stdin.isRaw,
       };
 
@@ -5531,6 +5571,79 @@ class PopupUi {
             finish(null);
             return;
           }
+
+          // Rename mode: the query line becomes a title editor.
+          if (state.renaming) {
+            if (key.name === "escape") {
+              state.renaming = null;
+              state.renameText = "";
+              repaint();
+              return;
+            }
+            if (key.name === "return" || key.name === "enter") {
+              const entry = state.renaming;
+              const title = state.renameText.trim();
+              state.renaming = null;
+              state.renameText = "";
+              if (title && config.onRename) {
+                Promise.resolve(config.onRename(entry, title))
+                  .then((items) => {
+                    if (Array.isArray(items)) replaceItems(items, entry.value);
+                    else repaint();
+                  })
+                  .catch(() => repaint());
+              } else {
+                repaint();
+              }
+              return;
+            }
+            if (key.name === "backspace") {
+              state.renameText = state.renameText.slice(0, -1);
+              repaint();
+              return;
+            }
+            if (input && !key.ctrl && !key.meta && input >= " ") {
+              state.renameText += input;
+              repaint();
+            }
+            return;
+          }
+
+          const currentEntries = visible();
+          const selected = currentEntries[state.index];
+
+          if (key.ctrl && key.name === "e" && config.onRename && selected?.canRename) {
+            state.confirmDelete = null;
+            state.renaming = selected;
+            state.renameText = String(selected.renameInitial ?? stripAnsi(selected.label || "")).trim();
+            repaint();
+            return;
+          }
+
+          if (key.ctrl && key.name === "d" && config.onDelete && selected?.canDelete) {
+            if (state.confirmDelete !== selected) {
+              // First press arms the delete; the hint explains the second one.
+              state.confirmDelete = selected;
+              repaint();
+              return;
+            }
+            state.confirmDelete = null;
+            // Keep the selection near the removed row.
+            const fallback =
+              currentEntries.slice(state.index + 1).find((entry) => !entry.disabled)?.value ??
+              [...currentEntries.slice(0, state.index)].reverse().find((entry) => !entry.disabled)?.value ??
+              null;
+            Promise.resolve(config.onDelete(selected))
+              .then((items) => {
+                if (Array.isArray(items)) replaceItems(items, fallback);
+                else repaint();
+              })
+              .catch(() => repaint());
+            return;
+          }
+
+          if (state.confirmDelete) state.confirmDelete = null;
+
           if (key.name === "escape") {
             if (state.query) {
               state.query = "";
@@ -5624,7 +5737,9 @@ class PopupUi {
 
     const selectableCount = entries.filter((entry) => !entry.disabled).length;
     const counter = c("dim", `${selectableCount} item${selectableCount === 1 ? "" : "s"}`);
-    const queryText = state.query || c("dim", "type to filter…");
+    const queryText = state.renaming
+      ? `${c("yellow", "Rename:")} ${state.renameText}`
+      : state.query || c("dim", "type to filter…");
 
     if (state.index >= state.scroll + capacity) state.scroll = state.index - capacity + 1;
     if (state.index !== -1 && state.index < state.scroll) state.scroll = state.index;
@@ -5657,9 +5772,15 @@ class PopupUi {
       writeRow(3 + slot, content);
     }
 
-    writeRow(viewportRows - 1, c("dim", ` ${state.hint}`));
+    const hintLine = state.renaming
+      ? c("dim", " Enter apply · Esc cancel")
+      : state.confirmDelete
+        ? c("yellow", " Ctrl+D again deletes this chat permanently · any key cancels")
+        : c("dim", ` ${state.hint}`);
+    writeRow(viewportRows - 1, hintLine);
 
-    painter.to(2 + visibleLength(state.query), 1);
+    const cursorText = state.renaming ? `Rename: ${state.renameText}` : state.query;
+    painter.to(2 + visibleLength(cursorText), 1);
     painter.flush();
   }
 
