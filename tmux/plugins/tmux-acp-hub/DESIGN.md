@@ -135,6 +135,10 @@ the **whole border** to the semantic color.
 - **Chat header** (`printChatTitle`): `● Codex · myproject · Refactor auth`
   one line, provider-colored glyph, dim path on second line only in debug.
 - **Errors**: `✗ message` in `sem.err` (drop the `[error]` bracket tag).
+- **Code blocks**: fenced content renders as a full-width shaded band
+  (`colour235`, one shade darker than the composer) with the language as a dim
+  header row inside the band; soft-wrapped continuations keep the background.
+  Non-TTY output stays plain.
 
 ### Pickers (already close to spec)
 

@@ -14,6 +14,7 @@ import {
   stringDisplayWidth,
   wrapAnsiLine,
   truncateAnsiToWidth,
+  padAnsiToWidth,
   stripAnsi as stripAnsiSequences,
 } from "../lib/render.mjs";
 
@@ -79,6 +80,21 @@ function providerAccentSeq(provider) {
   const code = PROVIDER_ACCENT_CODES[normalizeToken(provider)] || PROVIDER_ACCENT_FALLBACK;
   return `\x1b[38;5;${code}m`;
 }
+
+// One shaded full-width row of a fenced code block. The background carries
+// across soft-wrapped continuations (wrapAnsiLine re-opens SGR state), so long
+// code lines stay inside the band.
+function codeBlockLine(content, { dim = false } = {}) {
+  if (!process.stdout.isTTY) return content;
+  const width = Math.max(24, (process.stdout.columns || 80) - 1);
+  const padded = padAnsiToWidth(` ${content}`, width);
+  return `${colors.codeBg}${dim ? colors.dim : ""}${padded}${colors.reset}`;
+}
+
+function codeFenceHeader(lang) {
+  if (!lang) return "";
+  return codeBlockLine(lang, { dim: true });
+}
 const MAX_ATTACHMENT_CHIP_ROWS = 2;
 const FILE_MENTION_LIMIT = 3000;
 const FILE_MENTION_CACHE_MS = 15000;
@@ -100,6 +116,7 @@ const colors = process.stdout.isTTY
       blue: "\x1b[34m",
       inputBg: "\x1b[48;5;236m",
       inputMuted: "\x1b[38;5;245m\x1b[48;5;236m",
+      codeBg: "\x1b[48;5;235m",
     }
   : {
       reset: "",
@@ -115,6 +132,7 @@ const colors = process.stdout.isTTY
       blue: "",
       inputBg: "",
       inputMuted: "",
+      codeBg: "",
     };
 
 function c(color, text) {
@@ -6497,13 +6515,13 @@ class PopupUi {
 
       if (fence) {
         this.markdownFence = !this.markdownFence;
-        output.push(this.markdownFence && fence[1] ? c("dim", `[${fence[1]}]`) : "");
+        output.push(this.markdownFence && fence[1] ? codeFenceHeader(fence[1]) : "");
         index += 1;
         continue;
       }
 
       if (this.markdownFence) {
-        output.push(line);
+        output.push(codeBlockLine(line));
         index += 1;
         continue;
       }
@@ -6644,12 +6662,12 @@ class PopupUi {
     if (fence) {
       this.finalizeMarkdownStream();
       this.markdownFence = !this.markdownFence;
-      this.emitTranscript(`${this.markdownFence && fence[1] ? c("dim", `[${fence[1]}]`) : ""}\n`);
+      this.emitTranscript(`${this.markdownFence && fence[1] ? codeFenceHeader(fence[1]) : ""}\n`);
       return;
     }
 
     if (this.markdownFence) {
-      this.emitTranscript(`${line}\n`);
+      this.emitTranscript(`${codeBlockLine(line)}\n`);
       return;
     }
 

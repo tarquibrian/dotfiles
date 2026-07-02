@@ -134,4 +134,17 @@ const transcriptText = (ui) => strip(ui.transcriptLines.join("\n"));
   assert.equal(ui.markdownFence, false, "fence closed");
 }
 
+// --- Fenced code renders as a shaded band --------------------------------------
+{
+  const ui = makeUi();
+  const feed = (text) => captureStdout(() => ui.renderResponseChunk({ text, messageId: "m1" }));
+
+  const painted = feed("```python\nprint('hi')\n```\nDone.\n");
+  assert.ok(painted.includes("\x1b[48;5;235m"), "code lines carry the shaded background");
+  assert.ok(transcriptText(ui).includes("python"), "language header inside the band");
+  assert.ok(!transcriptText(ui).includes("[python]"), "bracket tag is gone");
+  assert.ok(transcriptText(ui).includes("print('hi')"), "code content intact");
+  assert.ok(!strip(painted).includes("```"), "fence markers never render");
+}
+
 console.log("render-live-table test passed");
