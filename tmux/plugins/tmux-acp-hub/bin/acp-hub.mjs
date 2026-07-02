@@ -4542,6 +4542,9 @@ class PopupUi {
         pasteBuffer: "",
         lastPasteSummary: "",
         escapePrefixAt: 0,
+        autocompleteIndex: 0,
+        autocompleteKey: "",
+        autocompleteSuppressedKey: "",
         done: false,
         resizeHandler: null,
         resizeTimer: null,
@@ -4674,6 +4677,10 @@ class PopupUi {
 
     if (key.ctrl && key.name === "d" && !session.line) {
       finish("/exit");
+      return;
+    }
+
+    if (this.handleAutocompleteKey(session, input, key)) {
       return;
     }
 
@@ -5631,11 +5638,15 @@ class PopupUi {
     const boxed = this.shouldUseBoxedComposer(rows) && session?.pinned !== false;
     const attachmentRows = this.rawAttachmentRowCount(columns);
     const inputRows = this.rawInputRowCount(session, this.rawInputTextWidth(session, columns, boxed));
-    const hintRows = this.rawHintRowCount(session);
+    const dropdown = boxed ? this.activeAutocomplete(session) : null;
+    const dropdownRows = dropdown ? Math.min(5, dropdown.matches.length) : 0;
+    const hintRows = dropdownRows ? 0 : this.rawHintRowCount(session);
     const inputPadRows = COMPOSER_INPUT_VERTICAL_PADDING;
-    // Flat chrome: divider + footer. Boxed chrome: top border + bottom border + footer.
-    const chromeRows = boxed ? 3 : 2;
-    const composerHeight = attachmentRows + inputRows + inputPadRows * 2 + chromeRows + hintRows;
+    // Flat chrome: divider + footer. Boxed chrome: top border + bottom border,
+    // then either the footer or the autocomplete dropdown.
+    const chromeRows = boxed ? (dropdownRows ? 2 : 3) : 2;
+    const composerHeight =
+      attachmentRows + inputRows + inputPadRows * 2 + chromeRows + dropdownRows + hintRows;
     const outputBottom = Math.max(1, rows - composerHeight);
     const attachmentRow = rows - composerHeight;
     const dividerRow = attachmentRow + attachmentRows;
@@ -5643,7 +5654,8 @@ class PopupUi {
     const inputRow = inputPadTopRow + inputPadRows;
     const inputPadBottomRow = inputRow + inputRows;
     const boxBottomRow = boxed ? inputPadBottomRow + inputPadRows : null;
-    const footerRow = boxed ? boxBottomRow + 1 : inputPadBottomRow + inputPadRows;
+    const dropdownRow = dropdownRows ? boxBottomRow + 1 : null;
+    const footerRow = dropdownRows ? null : boxed ? boxBottomRow + 1 : inputPadBottomRow + inputPadRows;
     const hintRow = hintRows ? footerRow + 1 : null;
 
     return {
@@ -5661,6 +5673,9 @@ class PopupUi {
       outputBottom,
       dividerRow,
       boxBottomRow,
+      dropdown,
+      dropdownRows,
+      dropdownRow,
       inputRow,
       footerRow,
       hintRow,
@@ -5671,7 +5686,8 @@ class PopupUi {
         ...Array.from({ length: inputRows }, (_, index) => inputRow + index),
         ...Array.from({ length: inputPadRows }, (_, index) => inputPadBottomRow + index),
         ...(boxed ? [boxBottomRow] : []),
-        footerRow,
+        ...Array.from({ length: dropdownRows }, (_, index) => dropdownRow + index),
+        ...(footerRow !== null ? [footerRow] : []),
         ...(hintRows ? [hintRow] : []),
       ],
     };
@@ -5860,10 +5876,16 @@ class PopupUi {
       painter.text(edge(`╰${"─".repeat(Math.max(0, safeColumns - 2))}╯`));
     }
 
-    painter
-      .to(0, layout.footerRow)
-      .clearLine()
-      .text(fitAnsiLine(this.composerMetaLine(this.composerFooter()), safeColumns));
+    if (layout.dropdownRows) {
+      this.paintAutocompleteDropdown(painter, layout, safeColumns);
+    }
+
+    if (layout.footerRow !== null) {
+      painter
+        .to(0, layout.footerRow)
+        .clearLine()
+        .text(fitAnsiLine(this.composerMetaLine(this.composerFooter()), safeColumns));
+    }
 
     if (layout.hintRows) {
       painter
@@ -5879,6 +5901,29 @@ class PopupUi {
     );
     painter.flush();
     this.lastRawInputLayout = layout;
+  }
+
+  paintAutocompleteDropdown(painter, layout, safeColumns) {
+    const dropdown = layout.dropdown;
+    if (!dropdown) return;
+
+    const nameWidth = Math.min(
+      24,
+      Math.max(...dropdown.matches.map((entry) => visibleLength(entry.name))) + 2,
+    );
+
+    for (let index = 0; index < layout.dropdownRows; index += 1) {
+      const entry = dropdown.matches[index];
+      const selected = index === dropdown.index;
+      const marker = selected ? c("cyan", "❯") : " ";
+      const name = selected ? c("bold", entry.name) : entry.name;
+      const hint = entry.hint ? c("dim", entry.hint) : "";
+      const padding = " ".repeat(Math.max(1, nameWidth - visibleLength(entry.name)));
+      painter
+        .to(0, layout.dropdownRow + index)
+        .clearLine()
+        .text(fitAnsiLine(`  ${marker} ${name}${hint ? `${padding}${hint}` : ""}`, safeColumns));
+    }
   }
 
   // Provider-tinted input marker using an fg-only reset (\x1b[39m) so it keeps
@@ -6086,6 +6131,133 @@ class PopupUi {
 
   rawInputPrefix(marker) {
     return `${" ".repeat(COMPOSER_INPUT_SIDE_PADDING)}${marker}`;
+  }
+
+  // Autocomplete dropdown state, derived from the input each render/keypress.
+  // Only the selection index and the Esc suppression are stateful (on the
+  // session, keyed by kind+query so they reset the moment the input changes).
+  composerAutocomplete(session) {
+    if (!session || session.pinned === false || session.searchActive || session.pasteActive) {
+      return null;
+    }
+
+    const line = session.line || "";
+    if (!line) return null;
+
+    if (line.startsWith("/") && !line.startsWith("//")) {
+      const token = line.split(/\s+/)[0];
+      const cursor = Math.max(0, Math.min(session.cursor, line.length));
+      if (cursor > token.length) return null;
+
+      const matches = this.chatCommands().filter((command) => command.name.startsWith(token));
+      if (!matches.length) return null;
+      if (matches.length === 1 && matches[0].name === token) return null;
+      // An exactly-typed command sorts first so Enter submits it instead of
+      // accepting a longer completion (e.g. /mode while /model also matches).
+      const exactIndex = matches.findIndex((command) => command.name === token);
+      if (exactIndex > 0) matches.unshift(...matches.splice(exactIndex, 1));
+      return { kind: "command", token, matches: matches.slice(0, 5), key: `c:${token}` };
+    }
+
+    const mention = this.currentFileMention(session);
+    if (mention) {
+      const files = this.fileMentionMatches(mention.query, 5);
+      if (!files.length) return null;
+      return {
+        kind: "mention",
+        mention,
+        matches: files.map((file) => ({ name: `@${file}`, file })),
+        key: `m:${mention.query}`,
+      };
+    }
+
+    return null;
+  }
+
+  activeAutocomplete(session = this.rawInput) {
+    if (!session) return null;
+    if (!(this.shouldUseBoxedComposer() && session.pinned !== false)) return null;
+
+    const state = this.composerAutocomplete(session);
+    if (!state) return null;
+    if (session.autocompleteSuppressedKey === state.key) return null;
+
+    if (session.autocompleteKey !== state.key) {
+      session.autocompleteKey = state.key;
+      session.autocompleteIndex = 0;
+    }
+    state.index = Math.max(0, Math.min(session.autocompleteIndex, state.matches.length - 1));
+    return state;
+  }
+
+  acceptAutocomplete(session, dropdown) {
+    const entry = dropdown.matches[dropdown.index];
+    if (!entry) return;
+
+    if (dropdown.kind === "command") {
+      const replacement = `${entry.name} `;
+      session.line = `${replacement}${session.line.slice(dropdown.token.length).trimStart()}`;
+      session.cursor = replacement.length;
+      session.historyIndex = this.inputHistory.length;
+      this.saveRawDraft(session);
+    } else {
+      this.replaceRawRange(
+        session,
+        dropdown.mention.start,
+        dropdown.mention.end,
+        `@${escapeMentionPath(entry.file)}`,
+      );
+    }
+  }
+
+  // Returns true when the key drove the dropdown (caller stops processing).
+  handleAutocompleteKey(session, input, key) {
+    const dropdown = this.activeAutocomplete(session);
+    if (!dropdown) return false;
+
+    const count = dropdown.matches.length;
+
+    if (key.name === "down" || (key.name === "tab" && !key.shift && count > 1)) {
+      session.autocompleteIndex = (dropdown.index + 1) % count;
+      this.renderRawInput();
+      return true;
+    }
+
+    if (key.name === "up" || (key.name === "tab" && key.shift)) {
+      session.autocompleteIndex = (dropdown.index - 1 + count) % count;
+      this.renderRawInput();
+      return true;
+    }
+
+    if (key.name === "tab") {
+      this.acceptAutocomplete(session, dropdown);
+      this.renderRawInput();
+      return true;
+    }
+
+    if (key.name === "return" || key.name === "enter") {
+      // An exactly-typed command falls through so Enter still submits.
+      if (dropdown.kind === "command" && dropdown.matches[dropdown.index]?.name === dropdown.token) {
+        return false;
+      }
+      this.acceptAutocomplete(session, dropdown);
+      this.renderRawInput();
+      return true;
+    }
+
+    if (key.name === "right" && session.cursor === session.line.length) {
+      this.acceptAutocomplete(session, dropdown);
+      this.renderRawInput();
+      return true;
+    }
+
+    if (key.name === "escape") {
+      session.autocompleteSuppressedKey = dropdown.key;
+      this.renderRawInput();
+      return true;
+    }
+
+    return false;
   }
 
   completeRawSlashCommand(session) {
@@ -7578,6 +7750,8 @@ function sameRawInputLayout(left, right) {
     "outputBottom",
     "dividerRow",
     "boxBottomRow",
+    "dropdownRows",
+    "dropdownRow",
     "attachmentRow",
     "inputPadTopRow",
     "inputRow",

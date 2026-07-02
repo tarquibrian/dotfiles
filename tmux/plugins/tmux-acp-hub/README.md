@@ -93,8 +93,8 @@ later. The `prefix+s` switcher lists chats as
   as ACP `image` blocks when the agent advertises image support; text files are
   embedded as ACP `resource` blocks when `embeddedContext` is available; other
   files fall back to ACP `resource_link`.
-- `@file`: mention and attach a project file inline. Press Tab after `@...` to
-  complete from project files.
+- `@file`: mention and attach a project file inline. Typing `@...` opens the
+  autocomplete dropdown with matching project files.
 - `/attachments` or `/files`: show pending prompt attachments.
 - `/detach <n>|last|all`: remove pending prompt attachments.
 - `//command`: send a slash command directly to the provider instead of the hub.
@@ -228,8 +228,12 @@ re-flow instead of truncating. `Ctrl+L` redraws the whole screen from the
 buffer.
 The editor supports left/right cursor movement, Home/End or `Ctrl+A`/`Ctrl+E`,
 `Ctrl+U`, `Ctrl+K`, `Ctrl+W`, `Ctrl+Y`, `Alt+B`, `Alt+F`, Up/Down
-history, `Ctrl+R` reverse history search, slash-command hints, `@file` hints,
-and Tab completion for slash commands or project file mentions. Input history
+history, and `Ctrl+R` reverse history search. Typing `/` or `@` opens an
+autocomplete dropdown below the composer (it temporarily replaces the footer):
+`↑`/`↓`/`Tab` cycle candidates, `Enter` or `→` accepts the highlighted one
+(`Enter` still submits when the typed command is already exact), and `Esc`
+dismisses it until the input changes. On the flat fallback layout, Tab keeps
+the classic unique-match completion. Input history
 is persisted locally for future popups. Drafts are persisted per chat while
 editing and restored when the popup is reopened; a submitted prompt clears its
 draft. Double `Esc` clears the current input and stores it in the local kill
