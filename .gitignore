@@ -4,7 +4,9 @@ github-copilot/
 iterm2/
 
 # Tmux
-tmux/plugins/
+tmux/plugins/*
+!tmux/plugins/tmux-vanzi-hub/
+!tmux/plugins/tmux-vanzi-hub/**
 
 # OpenCode local/runtime (do not commit)
 opencode/node_modules/

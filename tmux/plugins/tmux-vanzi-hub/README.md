@@ -1,4 +1,4 @@
-# tmux-acp-hub
+# tmux-vanzi-hub
 
 Fresh ACP-based agent hub for tmux popups.
 
@@ -22,7 +22,7 @@ Fresh ACP-based agent hub for tmux popups.
   Chats needing attention (permission/auth/error) sort to the top of every
   list. Chats are saved automatically (every event persists to the
   registry), so saved is the default state: lists show a status only for
-  live chats. Set `ACP_HUB_INTERACTIVE_UI=0` for the old text menu.
+  live chats. Set `VANZI_HUB_INTERACTIVE_UI=0` for the old text menu.
 - `prefix+9`: open Codex for the current project.
 - `prefix+0`: open Claude for the current project.
 - `prefix+(`: create a new Codex chat for the current project.
@@ -49,7 +49,7 @@ one chat, and the pane inside it runs a disposable UI client. Consequences:
 - Killing a pane or window (`prefix+x`, `prefix+&`) closes the view; the chat
   keeps running and stays in every menu. Reopen it and the transcript replays.
 - The transcript is persisted (last 200 events) with the session metadata, so
-  it also survives daemon restarts (`acp-hub.mjs stop`) — restored chats
+  it also survives daemon restarts (`vanzi-hub.mjs stop`) — restored chats
   replay their saved transcript even when the adapter cannot reload history.
 - Window *names* (`project-hash-provider…`) are internal identity and are
   auto-restored if changed; the label you see in the status bar comes from the
@@ -63,7 +63,7 @@ hub owns the active bindings while it is loaded from `tmux/conf.d/20-plugins.con
 
 `prefix+m` opens an existing internal tmux workspace for the current project,
 named `acp-<project>` (with a `-2`/`-3` suffix when two projects share a
-basename; the owning project is tracked in the `@acp_hub_project_path`
+basename; the owning project is tracked in the `@vanzi_hub_project_path`
 session option, and legacy `acp-project-hash` sessions are reused while they
 live). When no live or saved chat exists for the
 project, a native tmux menu offers a new chat here (one entry per provider,
@@ -77,7 +77,7 @@ for the current project. `prefix+s` inside any ACP workspace opens the normal
 tmux tree-style ACP chat selector with chats from all project ACP workspaces, so
 you can jump between project agents without visiting the normal tmux project
 session first. Mini action menus live under `prefix+y`.
-Set `@acp_hub_workspace_scope` to `global` to restore the single `acp-hub`
+Set `@vanzi_hub_workspace_scope` to `global` to restore the single `vanzi-hub`
 workspace mode.
 Window names are deterministic and used internally for identity: they look like
 `project-hash-provider` for the default chat, `project-hash-provider-new`,
@@ -109,7 +109,7 @@ and tmux menus follow the same order.
   falls back to a tmux menu.
 - `/model`, `/effort`, `/modes`, `/access` with no argument open the same
   interactive picker with the current value marked `●`; tmux menus and text
-  output remain as fallbacks (`ACP_HUB_INTERACTIVE_UI=0` forces them).
+  output remain as fallbacks (`VANZI_HUB_INTERACTIVE_UI=0` forces them).
 - `/compose`: write a multiline prompt; finish with a single `.` line.
 - `/edit`: write a prompt in `$VISUAL` or `$EDITOR`.
 - `/new <agent>`: create another ACP session for the current project.
@@ -237,7 +237,7 @@ sits a metadata footer such as
 reports model, reasoning, access, permission, or mode values the footer uses
 those values. When the input wraps beyond six rows, the bottom border shows
 `↑ N more` / `↓ N more` counters. On popups shorter than 15 rows — or with
-`ACP_HUB_COMPOSER_BOX=0` — the composer falls back to the flat divider layout. When the adapter sends ACP `usage_update` events, the footer adds
+`VANZI_HUB_COMPOSER_BOX=0` — the composer falls back to the flat divider layout. When the adapter sends ACP `usage_update` events, the footer adds
 a context-window segment (`used/size (percent)`) and the cumulative session cost
 when reported. If
 the current mode changes behavior materially, the divider also shows compact
@@ -288,15 +288,15 @@ Long prompts wrap into visual rows inside the composer; Up/Down moves across
 wrapped rows before falling back to history. Bracketed paste is enabled by default, so pasted code
 blocks/logs are inserted as one operation and internal newlines do not submit the
 prompt. Hints render for slash commands, multiline input, paste mode, or pending
-attachments. Set `ACP_HUB_PINNED_INPUT=0` to use the inline raw prompt,
-`ACP_HUB_RAW_INPUT=0` to fall back to Node readline, or
-`ACP_HUB_BRACKETED_PASTE=0` to disable bracketed paste.
+attachments. Set `VANZI_HUB_PINNED_INPUT=0` to use the inline raw prompt,
+`VANZI_HUB_RAW_INPUT=0` to fall back to Node readline, or
+`VANZI_HUB_BRACKETED_PASTE=0` to disable bracketed paste.
 
 ## Runtime
 
 The popup is only a client. A background daemon keeps ACP agent processes alive
-through `~/.cache/tmux-acp-hub/hub.sock`, so closing the popup does not kill the
-chat. The daemon also owns tmux window metadata (`@acp_hub_status` and friends):
+through `~/.cache/tmux-vanzi-hub/hub.sock`, so closing the popup does not kill the
+chat. The daemon also owns tmux window metadata (`@vanzi_hub_status` and friends):
 it re-syncs the matching window on every chat change, so status glyphs in the
 status bar and the `prefix+s` switcher stay fresh even when no popup is
 attached — a chat left responding with the popup closed no longer shows a
@@ -314,7 +314,7 @@ running and the advertised authentication methods are listed in the chat. Use
 are not run through `authenticate`; the hub tells you which variables to set
 before reopening the chat, since adapters read them at startup.
 
-Session metadata is persisted in `~/.cache/tmux-acp-hub/registry.json`. Prompt
+Session metadata is persisted in `~/.cache/tmux-vanzi-hub/registry.json`. Prompt
 drafts and input history live in `drafts.json` and `input-history.json` in the
 same cache directory; corrupt draft/history JSON is backed up as `.bad-*` and
 recreated automatically.
@@ -331,7 +331,7 @@ Default adapters:
 Override providers in:
 
 ```json
-~/.config/tmux-acp-hub/agents.json
+~/.config/tmux-vanzi-hub/agents.json
 ```
 
 Use the same shape as `agents.json` in this plugin.
@@ -406,7 +406,7 @@ chat; the composer footer shows a `+N mcp` segment.
 If the daemon state looks stale after heavy changes:
 
 ```sh
-node ~/.config/tmux/plugins/tmux-acp-hub/bin/acp-hub.mjs stop
+node ~/.config/tmux/plugins/tmux-vanzi-hub/bin/vanzi-hub.mjs stop
 ```
 
 Then reopen with `prefix+m` or a provider key.
@@ -414,11 +414,11 @@ Then reopen with `prefix+m` or a provider key.
 ## Tests
 
 ```sh
-node ~/.config/tmux/plugins/tmux-acp-hub/tests/smoke.mjs
-node ~/.config/tmux/plugins/tmux-acp-hub/tests/render-stream.mjs
-node ~/.config/tmux/plugins/tmux-acp-hub/tests/render-width.mjs
-node ~/.config/tmux/plugins/tmux-acp-hub/tests/render-live-table.mjs
-node ~/.config/tmux/plugins/tmux-acp-hub/tests/picker.mjs
+node ~/.config/tmux/plugins/tmux-vanzi-hub/tests/smoke.mjs
+node ~/.config/tmux/plugins/tmux-vanzi-hub/tests/render-stream.mjs
+node ~/.config/tmux/plugins/tmux-vanzi-hub/tests/render-width.mjs
+node ~/.config/tmux/plugins/tmux-vanzi-hub/tests/render-live-table.mjs
+node ~/.config/tmux/plugins/tmux-vanzi-hub/tests/picker.mjs
 ```
 
 `smoke.mjs` drives the daemon protocol against a fake ACP agent; `render-stream.mjs`

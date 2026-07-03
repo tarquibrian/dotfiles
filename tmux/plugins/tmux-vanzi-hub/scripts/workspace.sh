@@ -27,14 +27,14 @@ SESSION="$(acp_session_name "$PROJECT_PATH")"
 [ -n "$PROVIDER" ] || PROVIDER="$(default_agent)"
 
 stored_project_chat() {
-  "$(node_bin)" "$CURRENT_DIR/bin/acp-hub.mjs" project-chat --cwd "$PROJECT_PATH" 2>/dev/null || true
+  "$(node_bin)" "$CURRENT_DIR/bin/vanzi-hub.mjs" project-chat --cwd "$PROJECT_PATH" 2>/dev/null || true
 }
 
 # Project with no chats: ask the hub what to do. "create" means no chats exist
 # anywhere (or no tmux to draw a menu), so a chat is created directly; any
 # other answer means a native menu was shown and took over the flow.
 toggle_menu_decision() {
-  "$(node_bin)" "$CURRENT_DIR/bin/acp-hub.mjs" tmux-toggle-menu \
+  "$(node_bin)" "$CURRENT_DIR/bin/vanzi-hub.mjs" tmux-toggle-menu \
     --cwd "$PROJECT_PATH" \
     --session "$CURRENT_SESSION" \
     --client "$TARGET_CLIENT" \
@@ -81,7 +81,7 @@ window_name() {
 
 window_command() {
   node="$(node_bin)"
-  bin="$CURRENT_DIR/bin/acp-hub.mjs"
+  bin="$CURRENT_DIR/bin/vanzi-hub.mjs"
 
   if [ "$ACTION" = "menu" ]; then
     printf "%s %s ui --mode menu --cwd %s" "$(shell_quote "$node")" "$(shell_quote "$bin")" "$(shell_quote "$PROJECT_PATH")"

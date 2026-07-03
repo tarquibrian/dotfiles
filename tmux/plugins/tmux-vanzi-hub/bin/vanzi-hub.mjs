@@ -38,11 +38,33 @@ const DEFAULT_CONFIG = {
 
 const CACHE_BASE = process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache");
 const CONFIG_BASE = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config");
-const HUB_DIR = process.env.ACP_HUB_HOME || path.join(CACHE_BASE, "tmux-acp-hub");
+const HUB_DIR = process.env.VANZI_HUB_HOME || path.join(CACHE_BASE, "tmux-vanzi-hub");
 const USER_CONFIG_PATH =
-  process.env.ACP_HUB_CONFIG || path.join(CONFIG_BASE, "tmux-acp-hub", "agents.json");
+  process.env.VANZI_HUB_CONFIG || path.join(CONFIG_BASE, "tmux-vanzi-hub", "agents.json");
+
+// One-time migration from the pre-rebrand name (tmux-acp-hub): move the state
+// dir (registry with saved chats, drafts, history) and copy the user config.
+{
+  const legacyHubDir = path.join(CACHE_BASE, "tmux-acp-hub");
+  if (!fs.existsSync(HUB_DIR) && fs.existsSync(legacyHubDir)) {
+    try {
+      fs.renameSync(legacyHubDir, HUB_DIR);
+    } catch {
+      // Fall through to a fresh state dir.
+    }
+  }
+  const legacyConfig = path.join(CONFIG_BASE, "tmux-acp-hub", "agents.json");
+  if (!fs.existsSync(USER_CONFIG_PATH) && fs.existsSync(legacyConfig)) {
+    try {
+      fs.mkdirSync(path.dirname(USER_CONFIG_PATH), { recursive: true });
+      fs.copyFileSync(legacyConfig, USER_CONFIG_PATH);
+    } catch {
+      // Plugin defaults still apply.
+    }
+  }
+}
 const PLUGIN_CONFIG_PATH = path.join(PLUGIN_DIR, "agents.json");
-const SOCKET_PATH = process.env.ACP_HUB_SOCKET || path.join(HUB_DIR, "hub.sock");
+const SOCKET_PATH = process.env.VANZI_HUB_SOCKET || path.join(HUB_DIR, "hub.sock");
 const PID_PATH = path.join(HUB_DIR, "daemon.pid");
 const LOG_PATH = path.join(HUB_DIR, "daemon.log");
 const STATE_PATH = path.join(HUB_DIR, "state.json");
@@ -813,7 +835,7 @@ class HubDaemon {
     if (!fs.existsSync(SOCKET_PATH)) return;
 
     if (await canConnectToSocket(SOCKET_PATH)) {
-      throw new Error(`ACP hub socket is already active: ${SOCKET_PATH}`);
+      throw new Error(`Vanzi hub socket is already active: ${SOCKET_PATH}`);
     }
 
     try {
@@ -1159,8 +1181,8 @@ class HubDaemon {
           terminal: false,
         },
         clientInfo: {
-          name: "tmux-acp-hub",
-          title: "tmux ACP Hub",
+          name: "tmux-vanzi-hub",
+          title: "tmux Vanzi Hub",
           version: "0.1.0",
         },
       },
@@ -1856,18 +1878,18 @@ class HubDaemon {
         if (!windowId) return;
         setTmuxWindowOptions(
           {
-            "@acp_hub_chat_id": "",
-            "@acp_hub_session_id": "",
-            "@acp_hub_project_path": "",
-            "@acp_hub_provider": "",
-            "@acp_hub_provider_short": "",
-            "@acp_hub_provider_icon": "",
-            "@acp_hub_status": "closed",
-            "@acp_hub_status_glyph": "",
-            "@acp_hub_status_detail": "",
-            "@acp_hub_title": "deleted",
-            "@acp_hub_action": "",
-            "@acp_hub_active": "",
+            "@vanzi_hub_chat_id": "",
+            "@vanzi_hub_session_id": "",
+            "@vanzi_hub_project_path": "",
+            "@vanzi_hub_provider": "",
+            "@vanzi_hub_provider_short": "",
+            "@vanzi_hub_provider_icon": "",
+            "@vanzi_hub_status": "closed",
+            "@vanzi_hub_status_glyph": "",
+            "@vanzi_hub_status_detail": "",
+            "@vanzi_hub_title": "deleted",
+            "@vanzi_hub_action": "",
+            "@vanzi_hub_active": "",
           },
           windowId,
         );
@@ -2435,7 +2457,7 @@ class HubDaemon {
   // The daemon owns ongoing tmux window metadata: it sees every chat change
   // whether or not a popup is attached, so status glyphs in the status bar and
   // the prefix+s switcher no longer freeze when the popup closes mid-turn.
-  // Trailing-edge throttle per chat; the window is found by @acp_hub_chat_id
+  // Trailing-edge throttle per chat; the window is found by @vanzi_hub_chat_id
   // (seeded by the popup when the chat is first opened).
   scheduleTmuxSync(chat) {
     if (!process.env.TMUX || !chat?.id) return;
@@ -2819,8 +2841,8 @@ class PopupUi {
     this.chunkBufferDim = false;
     this.markdownFence = false;
     this.lastTmuxMetadataAt = 0;
-    this.showInternalEvents = options.debug === true || process.env.ACP_HUB_DEBUG_UI === "1";
-    this.activityMode = process.env.ACP_HUB_ACTIVITY || "compact";
+    this.showInternalEvents = options.debug === true || process.env.VANZI_HUB_DEBUG_UI === "1";
+    this.activityMode = process.env.VANZI_HUB_ACTIVITY || "compact";
     this.lastActivityGroup = "";
     this.activityGroupLineCount = 0;
     this.pendingResponseBreak = false;
@@ -2886,7 +2908,7 @@ class PopupUi {
   }
 
   printHeader() {
-    this.logLine(c("bold", `tmux ACP Hub :: ${projectName(this.cwd)}`));
+    this.logLine(c("bold", `tmux Vanzi Hub :: ${projectName(this.cwd)}`));
     this.logLine(c("dim", this.cwd));
     this.logLine("");
   }
@@ -2922,7 +2944,7 @@ class PopupUi {
         }
         if (action === "exit") return "exit";
       } catch (error) {
-        this.notify(`acp-hub: ${error.message || String(error)}`);
+        this.notify(`vanzi-hub: ${error.message || String(error)}`);
       }
     }
   }
@@ -2959,7 +2981,7 @@ class PopupUi {
 
     try {
       return await this.interactivePick({
-        title: `ACP Hub · ${projectName(this.cwd)}`,
+        title: `Vanzi Hub · ${projectName(this.cwd)}`,
         hint: "↑↓ move · type filters · Enter open · Tab scope · ^E rename · ^D delete · Esc close",
         emptyText: "No chats match — Esc clears the filter",
         items: this.buildMenuPickerItems(menu),
@@ -2976,7 +2998,7 @@ class PopupUi {
           try {
             await this.hub.call("rename_chat", { chatId: entry.value.chatId, title });
           } catch (error) {
-            this.notify(`acp-hub: rename failed: ${error.message || String(error)}`);
+            this.notify(`vanzi-hub: rename failed: ${error.message || String(error)}`);
           }
           return this.buildMenuPickerItems(await this.buildMenu());
         },
@@ -2985,7 +3007,7 @@ class PopupUi {
           try {
             await this.hub.call("delete_chat", { chatId: entry.value.chatId });
           } catch (error) {
-            this.notify(`acp-hub: delete failed: ${error.message || String(error)}`);
+            this.notify(`vanzi-hub: delete failed: ${error.message || String(error)}`);
           }
           return this.buildMenuPickerItems(await this.buildMenu());
         },
@@ -3608,7 +3630,7 @@ class PopupUi {
         }
         if (line === "/debug") {
           this.showInternalEvents = !this.showInternalEvents;
-          this.notify(`acp-hub debug UI ${this.showInternalEvents ? "on" : "off"}`);
+          this.notify(`vanzi-hub debug UI ${this.showInternalEvents ? "on" : "off"}`);
           continue;
         }
         if (line === "/activity" || line.startsWith("/activity ")) {
@@ -3655,7 +3677,7 @@ class PopupUi {
 
   async editorInput() {
     const editor = process.env.VISUAL || process.env.EDITOR || "vi";
-    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), "tmux-acp-hub-prompt-"));
+    const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), "tmux-vanzi-hub-prompt-"));
     const filePath = path.join(tempDir, "prompt.md");
 
     try {
@@ -3819,7 +3841,7 @@ class PopupUi {
     this.logLine("/rename <title>    rename this chat for menus/search");
     this.logLine("/close             close this chat and stop its ACP adapter");
     this.logLine("/activity <mode>   tool activity: compact, hidden, debug");
-    this.logLine("/debug             toggle internal ACP hub logs in the chat pane");
+    this.logLine("/debug             toggle internal Vanzi hub logs in the chat pane");
     this.logLine("/exit              close popup client only");
   }
 
@@ -4212,7 +4234,7 @@ class PopupUi {
       });
       return true;
     } catch (error) {
-      this.notify(`acp-hub menu failed: ${error.message || String(error)}`);
+      this.notify(`vanzi-hub menu failed: ${error.message || String(error)}`);
       return false;
     }
   }
@@ -4275,7 +4297,7 @@ class PopupUi {
             this.syncTmuxWindow(this.currentChat, { force: true });
           }
         } catch (error) {
-          this.notify(`acp-hub: rename failed: ${error.message || String(error)}`);
+          this.notify(`vanzi-hub: rename failed: ${error.message || String(error)}`);
         }
         return this.buildChatsPickerItems();
       },
@@ -4283,7 +4305,7 @@ class PopupUi {
         try {
           await this.hub.call("delete_chat", { chatId: entry.value.chatId });
         } catch (error) {
-          this.notify(`acp-hub: delete failed: ${error.message || String(error)}`);
+          this.notify(`vanzi-hub: delete failed: ${error.message || String(error)}`);
         }
         return this.buildChatsPickerItems();
       },
@@ -4309,7 +4331,7 @@ class PopupUi {
       child.on("error", () => {});
       child.unref?.();
     } catch {
-      this.notify("acp-hub: failed to switch chat window");
+      this.notify("vanzi-hub: failed to switch chat window");
     }
   }
 
@@ -4700,7 +4722,7 @@ class PopupUi {
     if (chatId) {
       const result = spawnSync(
         "tmux",
-        ["list-panes", "-a", "-F", "#{pane_id}\t#{@acp_hub_chat_id}\t#{pane_dead}"],
+        ["list-panes", "-a", "-F", "#{pane_id}\t#{@vanzi_hub_chat_id}\t#{pane_dead}"],
         {
           encoding: "utf8",
           stdio: ["ignore", "pipe", "ignore"],
@@ -4731,7 +4753,7 @@ class PopupUi {
 
     const result = spawnSync(
       "tmux",
-      ["display-message", "-p", "-t", pane, "#{pane_dead}\t#{@acp_hub_chat_id}\t#{@acp_hub_provider}"],
+      ["display-message", "-p", "-t", pane, "#{pane_dead}\t#{@vanzi_hub_chat_id}\t#{@vanzi_hub_provider}"],
       {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
@@ -4764,7 +4786,7 @@ class PopupUi {
     const session = this.tmuxFormat("#{session_name}");
     if (!session) return "";
 
-    const parent = spawnSync("tmux", ["show-option", "-t", session, "-qv", "@acp_hub_parent_client"], {
+    const parent = spawnSync("tmux", ["show-option", "-t", session, "-qv", "@vanzi_hub_parent_client"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     });
@@ -4793,7 +4815,7 @@ class PopupUi {
     const client = this.tmuxFormat("#{client_name}");
     if (!session || !client) return false;
 
-    const projectOption = spawnSync("tmux", ["show-option", "-t", session, "-qv", "@acp_hub_project_path"], {
+    const projectOption = spawnSync("tmux", ["show-option", "-t", session, "-qv", "@vanzi_hub_project_path"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     });
@@ -4902,7 +4924,7 @@ class PopupUi {
       process.stdin.isTTY &&
       process.stdout.isTTY &&
       typeof process.stdin.setRawMode === "function" &&
-      process.env.ACP_HUB_RAW_INPUT !== "0"
+      process.env.VANZI_HUB_RAW_INPUT !== "0"
     );
   }
 
@@ -5762,7 +5784,7 @@ class PopupUi {
       process.stdin.isTTY &&
         process.stdout.isTTY &&
         typeof process.stdin.setRawMode === "function" &&
-        process.env.ACP_HUB_INTERACTIVE_UI !== "0",
+        process.env.VANZI_HUB_INTERACTIVE_UI !== "0",
     );
   }
 
@@ -6167,7 +6189,7 @@ class PopupUi {
   // The rounded composer box costs two border rows; small popups fall back to
   // the flat divider layout so the transcript keeps enough room.
   shouldUseBoxedComposer(rows = process.stdout.rows || 24) {
-    return rows >= 15 && process.env.ACP_HUB_COMPOSER_BOX !== "0";
+    return rows >= 15 && process.env.VANZI_HUB_COMPOSER_BOX !== "0";
   }
 
   rawInputLayout(session = this.rawInput) {
@@ -6282,11 +6304,11 @@ class PopupUi {
   }
 
   shouldUsePinnedInput() {
-    return process.env.ACP_HUB_PINNED_INPUT !== "0";
+    return process.env.VANZI_HUB_PINNED_INPUT !== "0";
   }
 
   shouldUseBracketedPaste() {
-    return process.env.ACP_HUB_BRACKETED_PASTE !== "0";
+    return process.env.VANZI_HUB_BRACKETED_PASTE !== "0";
   }
 
   enableBracketedPaste() {
@@ -9622,7 +9644,7 @@ async function connectHub(timeoutMs = 1000) {
     const socket = net.createConnection(SOCKET_PATH);
     const timer = setTimeout(() => {
       socket.destroy();
-      reject(new Error("Timed out connecting to ACP hub"));
+      reject(new Error("Timed out connecting to Vanzi hub"));
     }, timeoutMs);
 
     socket.once("connect", () => {
@@ -9674,7 +9696,7 @@ async function ensureDaemon() {
   }
 
   throw new Error(
-    `Could not start ACP hub daemon: ${lastError?.message || "unknown error"}. Log: ${LOG_PATH}`,
+    `Could not start Vanzi hub daemon: ${lastError?.message || "unknown error"}. Log: ${LOG_PATH}`,
   );
 }
 
@@ -9723,7 +9745,7 @@ async function runTmuxMenu(args) {
   const chats = allChats.slice(0, 20);
   hub.close();
   const acpPane = isAcpPane(context);
-  const currentChatId = acpPane ? tmuxPaneFormat(context.pane, "#{@acp_hub_chat_id}") : "";
+  const currentChatId = acpPane ? tmuxPaneFormat(context.pane, "#{@vanzi_hub_chat_id}") : "";
   const items = [];
 
   const add = (label, key, command) => {
@@ -9777,7 +9799,7 @@ async function runTmuxMenu(args) {
     }
   }
 
-  const result = displayTmuxMenu(`ACP Hub: ${projectName(cwd)}`, items, context);
+  const result = displayTmuxMenu(`Vanzi Hub: ${projectName(cwd)}`, items, context);
   if (!result.ok) {
     console.error(result.error || "tmux display-menu failed");
     process.exitCode = 1;
@@ -9855,7 +9877,7 @@ async function runTmuxToggleMenu(args) {
     }
   }
 
-  const result = displayTmuxMenu(`ACP Hub: ${projectName(cwd)}`, items, context);
+  const result = displayTmuxMenu(`Vanzi Hub: ${projectName(cwd)}`, items, context);
   if (!result.ok) {
     // Menu failed (odd tmux state): degrade to direct creation.
     process.stdout.write("create");
@@ -9876,9 +9898,9 @@ async function runTmuxCloseMenu(args) {
   };
   context.client = tmuxPaneFormat(context.pane, "#{client_name}") || "";
 
-  const chatId = tmuxPaneFormat(context.pane, "#{@acp_hub_chat_id}");
-  const title = tmuxPaneFormat(context.pane, "#{@acp_hub_title}") || "ACP window";
-  const cwd = tmuxPaneFormat(context.pane, "#{@acp_hub_project_path}") || process.cwd();
+  const chatId = tmuxPaneFormat(context.pane, "#{@vanzi_hub_chat_id}");
+  const title = tmuxPaneFormat(context.pane, "#{@vanzi_hub_title}") || "ACP window";
+  const cwd = tmuxPaneFormat(context.pane, "#{@vanzi_hub_project_path}") || process.cwd();
 
   const items = [
     { label: "Close window · chat keeps running", key: "w", command: "kill-window" },
@@ -9903,7 +9925,7 @@ async function runTmuxCloseMenu(args) {
 
   const result = displayTmuxMenu(`Close · ${truncateText(cleanInline(title), 32)}`, items, context);
   if (!result.ok) {
-    tmuxDisplayMessage(context, `acp-hub: close menu failed: ${result.error || "unknown error"}`);
+    tmuxDisplayMessage(context, `vanzi-hub: close menu failed: ${result.error || "unknown error"}`);
     process.exitCode = 1;
   }
 }
@@ -9926,7 +9948,7 @@ async function runTmuxPanel(args) {
   const view = buildTmuxPanelView(panel, chat, context, cwd, { agents });
   const result = displayTmuxMenu(view.title, view.items, context);
   if (!result.ok) {
-    tmuxDisplayMessage(context, `acp-hub: tmux panel failed: ${result.error || "unknown error"}`);
+    tmuxDisplayMessage(context, `vanzi-hub: tmux panel failed: ${result.error || "unknown error"}`);
     process.exitCode = 1;
   }
 }
@@ -9941,7 +9963,7 @@ async function runTmuxAction(args) {
   context.client = tmuxPaneFormat(context.pane, "#{client_name}") || context.client;
 
   const action = String(args.action || "");
-  const chatId = args["chat-id"] || tmuxPaneFormat(context.pane, "#{@acp_hub_chat_id}");
+  const chatId = args["chat-id"] || tmuxPaneFormat(context.pane, "#{@vanzi_hub_chat_id}");
   const value = typeof args.value === "string" ? args.value.trim() : "";
   const hub = await ensureDaemon();
 
@@ -9961,7 +9983,7 @@ async function runTmuxAction(args) {
         syncTmuxChatMetadata(context, result.chat);
         tmuxDisplayMessage(
           context,
-          `acp-hub: ${result.configId || configId}=${valueLabel(result.value) || String(payload.value ?? "")}`,
+          `vanzi-hub: ${result.configId || configId}=${valueLabel(result.value) || String(payload.value ?? "")}`,
         );
         break;
       }
@@ -9970,7 +9992,7 @@ async function runTmuxAction(args) {
         if (!value) throw new Error("Mode is empty");
         const result = await hub.call("set_mode", { chatId, modeId: value });
         syncTmuxChatMetadata(context, result.chat);
-        tmuxDisplayMessage(context, `acp-hub: mode=${result.modeId || value}`);
+        tmuxDisplayMessage(context, `vanzi-hub: mode=${result.modeId || value}`);
         break;
       }
 
@@ -9984,7 +10006,7 @@ async function runTmuxAction(args) {
         let result;
         if (target.kind === "mode") {
           result = await hub.call("set_mode", { chatId, modeId: target.value });
-          tmuxDisplayMessage(context, `acp-hub: mode=${result.modeId || target.value}`);
+          tmuxDisplayMessage(context, `vanzi-hub: mode=${result.modeId || target.value}`);
         } else {
           result = await hub.call("set_config_option", {
             chatId,
@@ -9993,7 +10015,7 @@ async function runTmuxAction(args) {
           });
           tmuxDisplayMessage(
             context,
-            `acp-hub: ${result.configId || target.configId}=${valueLabel(result.value) || target.value}`,
+            `vanzi-hub: ${result.configId || target.configId}=${valueLabel(result.value) || target.value}`,
           );
         }
         syncTmuxChatMetadata(context, result.chat);
@@ -10004,7 +10026,7 @@ async function runTmuxAction(args) {
         if (!value) throw new Error("Title is empty");
         const chat = await hub.call("rename_chat", { chatId, title: value });
         syncTmuxChatMetadata(context, chat);
-        tmuxDisplayMessage(context, `acp-hub: renamed to ${cleanInline(value)}`);
+        tmuxDisplayMessage(context, `vanzi-hub: renamed to ${cleanInline(value)}`);
         break;
       }
 
@@ -10036,7 +10058,7 @@ async function runTmuxAction(args) {
         const result = await hub.call("set_roots", { chatId, additionalDirectories: next });
         syncTmuxChatMetadata(context, result.chat);
         const suffix = result.requiresRestart ? " restart adapter to apply" : " saved";
-        tmuxDisplayMessage(context, `acp-hub: roots${suffix}`);
+        tmuxDisplayMessage(context, `vanzi-hub: roots${suffix}`);
         break;
       }
 
@@ -10044,22 +10066,22 @@ async function runTmuxAction(args) {
         if (!value) throw new Error("Auth method is empty");
         const result = await hub.call("authenticate", { chatId, methodId: value });
         syncTmuxChatMetadata(context, result.chat);
-        tmuxDisplayMessage(context, "acp-hub: authenticated");
+        tmuxDisplayMessage(context, "vanzi-hub: authenticated");
         break;
       }
 
       case "cancel":
         await hub.call("cancel", { chatId });
-        tmuxDisplayMessage(context, "acp-hub: cancel requested");
+        tmuxDisplayMessage(context, "vanzi-hub: cancel requested");
         break;
 
       case "close":
         if (context.pane && submitCommandToTmuxPane(context.pane, "/close")) {
-          tmuxDisplayMessage(context, "acp-hub: closing adapter");
+          tmuxDisplayMessage(context, "vanzi-hub: closing adapter");
           break;
         }
         await hub.call("close_chat", { chatId });
-        tmuxDisplayMessage(context, "acp-hub: adapter closed");
+        tmuxDisplayMessage(context, "vanzi-hub: adapter closed");
         break;
 
       case "delete": {
@@ -10069,7 +10091,7 @@ async function runTmuxAction(args) {
         if (context.pane) submitCommandToTmuxPane(context.pane, "/menu");
         tmuxDisplayMessage(
           context,
-          result.providerDeleted ? "acp-hub: chat deleted" : "acp-hub: chat removed locally",
+          result.providerDeleted ? "vanzi-hub: chat deleted" : "vanzi-hub: chat removed locally",
         );
         break;
       }
@@ -10078,7 +10100,7 @@ async function runTmuxAction(args) {
         throw new Error(`Unknown tmux action: ${action}`);
     }
   } catch (error) {
-    tmuxDisplayMessage(context, `acp-hub: ${error.message || String(error)}`);
+    tmuxDisplayMessage(context, `vanzi-hub: ${error.message || String(error)}`);
     process.exitCode = 1;
   } finally {
     hub.close();
@@ -10086,8 +10108,8 @@ async function runTmuxAction(args) {
 }
 
 function selectPanelChat(chats, context, args) {
-  const chatId = args["chat-id"] || tmuxPaneFormat(context.pane, "#{@acp_hub_chat_id}");
-  const provider = tmuxPaneFormat(context.pane, "#{@acp_hub_provider}");
+  const chatId = args["chat-id"] || tmuxPaneFormat(context.pane, "#{@vanzi_hub_chat_id}");
+  const provider = tmuxPaneFormat(context.pane, "#{@vanzi_hub_provider}");
 
   return (
     chats.find((chat) => chat.id === chatId) ||
@@ -10524,7 +10546,7 @@ function buildActivityPanelItems(context) {
 async function runStatus() {
   const state = await readJsonIfExists(STATE_PATH);
   if (!state) {
-    console.log("ACP hub has no state yet");
+    console.log("Vanzi hub has no state yet");
     return;
   }
 
@@ -10577,7 +10599,7 @@ async function runStop() {
   const hub = await connectHub(1000);
   await hub.call("shutdown");
   hub.close();
-  console.log("ACP hub daemon stopped");
+  console.log("Vanzi hub daemon stopped");
 }
 
 async function runRenderMarkdown() {
@@ -10695,28 +10717,28 @@ function tmuxPaneFormat(pane, format) {
 // workspace scripts. Takes a chat summary (daemon and popup share the shape).
 function tmuxWindowOptionValues(chat) {
   return {
-    "@acp_hub_provider": chat.provider || "",
-    "@acp_hub_provider_label": chat.providerLabel || chat.provider || "",
-    "@acp_hub_provider_short": compactProviderLabel(chat.providerLabel || chat.provider || ""),
-    "@acp_hub_provider_icon": providerIconFor(chat.provider, chat),
-    "@acp_hub_chat_id": chat.id || "",
-    "@acp_hub_session_id": chat.sessionId || "",
-    "@acp_hub_project_path": chat.cwd || "",
-    "@acp_hub_project_name": chat.projectName || projectName(chat.cwd || ""),
-    "@acp_hub_status": chat.status || "",
-    "@acp_hub_status_glyph": statusGlyph(chat.status),
-    "@acp_hub_status_detail": compactTmuxText(chat.statusDetail || ""),
-    "@acp_hub_mode": chat.mode || "",
-    "@acp_hub_model": compactTmuxText(chat.model || chatModel(chat) || ""),
-    "@acp_hub_effort": compactTmuxText(chat.effort || chatEffort(chat) || ""),
-    "@acp_hub_plan": planProgressLabel(chat),
-    "@acp_hub_title": compactTmuxText(chat.title || chat.id || ""),
-    "@acp_hub_active": chat.active ? "live" : "stored",
-    "@acp_hub_updated_at": chat.updatedAt || "",
+    "@vanzi_hub_provider": chat.provider || "",
+    "@vanzi_hub_provider_label": chat.providerLabel || chat.provider || "",
+    "@vanzi_hub_provider_short": compactProviderLabel(chat.providerLabel || chat.provider || ""),
+    "@vanzi_hub_provider_icon": providerIconFor(chat.provider, chat),
+    "@vanzi_hub_chat_id": chat.id || "",
+    "@vanzi_hub_session_id": chat.sessionId || "",
+    "@vanzi_hub_project_path": chat.cwd || "",
+    "@vanzi_hub_project_name": chat.projectName || projectName(chat.cwd || ""),
+    "@vanzi_hub_status": chat.status || "",
+    "@vanzi_hub_status_glyph": statusGlyph(chat.status),
+    "@vanzi_hub_status_detail": compactTmuxText(chat.statusDetail || ""),
+    "@vanzi_hub_mode": chat.mode || "",
+    "@vanzi_hub_model": compactTmuxText(chat.model || chatModel(chat) || ""),
+    "@vanzi_hub_effort": compactTmuxText(chat.effort || chatEffort(chat) || ""),
+    "@vanzi_hub_plan": planProgressLabel(chat),
+    "@vanzi_hub_title": compactTmuxText(chat.title || chat.id || ""),
+    "@vanzi_hub_active": chat.active ? "live" : "stored",
+    "@vanzi_hub_updated_at": chat.updatedAt || "",
     // A window that renders a chat is a chat view, whatever action created it.
     // Without this, a menu window that opened a chat kept action=menu and the
     // prefix+9/0 lookups skipped it, spawning a duplicate view of the chat.
-    "@acp_hub_action": "chat",
+    "@vanzi_hub_action": "chat",
   };
 }
 
@@ -10747,7 +10769,7 @@ function setTmuxWindowOptions(values, target = "") {
   }
 }
 
-// Resolves the tmux window carrying @acp_hub_chat_id == chatId, if any.
+// Resolves the tmux window carrying @vanzi_hub_chat_id == chatId, if any.
 function findTmuxWindowForChat(chatId) {
   return new Promise((resolve) => {
     if (!chatId) {
@@ -10758,7 +10780,7 @@ function findTmuxWindowForChat(chatId) {
     let output = "";
     let child;
     try {
-      child = spawn("tmux", ["list-windows", "-a", "-F", "#{window_id}\t#{@acp_hub_chat_id}"], {
+      child = spawn("tmux", ["list-windows", "-a", "-F", "#{window_id}\t#{@vanzi_hub_chat_id}"], {
         stdio: ["ignore", "pipe", "ignore"],
       });
     } catch {
@@ -10793,7 +10815,7 @@ function syncTmuxChatMetadata(context, chat) {
 }
 
 function isAcpPane(context) {
-  return Boolean(tmuxPaneFormat(context?.pane || "", "#{@acp_hub_provider}"));
+  return Boolean(tmuxPaneFormat(context?.pane || "", "#{@vanzi_hub_provider}"));
 }
 
 function tmuxSubmitToPane(pane, text) {

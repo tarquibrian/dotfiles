@@ -8,7 +8,7 @@ import {
   pickerNextIndex,
   formatRelativeAge,
   formatChatPreview,
-} from "../bin/acp-hub.mjs";
+} from "../bin/vanzi-hub.mjs";
 
 const strip = (value) => String(value).replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, "");
 

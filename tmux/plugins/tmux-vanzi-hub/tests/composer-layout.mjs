@@ -7,7 +7,7 @@ process.stdout.isTTY = true;
 process.stdout.columns = 100;
 process.stdout.rows = 30;
 
-const { PopupUi } = await import("../bin/acp-hub.mjs");
+const { PopupUi } = await import("../bin/vanzi-hub.mjs");
 
 const strip = (value) => String(value).replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, "");
 
@@ -68,9 +68,9 @@ const session = (line = "") => ({ pinned: true, line, cursor: line.length });
 }
 {
   const ui = makeUi();
-  process.env.ACP_HUB_COMPOSER_BOX = "0";
+  process.env.VANZI_HUB_COMPOSER_BOX = "0";
   assert.equal(ui.rawInputLayout(session("")).boxed, false, "env kill-switch works");
-  delete process.env.ACP_HUB_COMPOSER_BOX;
+  delete process.env.VANZI_HUB_COMPOSER_BOX;
 }
 
 // --- Multiline growth + overflow counters ---------------------------------------

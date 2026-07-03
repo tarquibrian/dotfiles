@@ -1,4 +1,4 @@
-# tmux-acp-hub Roadmap
+# tmux-vanzi-hub Roadmap
 
 ## Phase 1: Protocol Stability - done
 

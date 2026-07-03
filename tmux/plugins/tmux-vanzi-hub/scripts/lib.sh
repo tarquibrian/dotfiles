@@ -10,7 +10,7 @@ project_root() {
 }
 
 path_hash() {
-  hash_length="$(tmux_option @acp_hub_hash_length 8)"
+  hash_length="$(tmux_option @vanzi_hub_hash_length 8)"
 
   if command -v md5sum >/dev/null 2>&1; then
     printf "%s" "$1" | md5sum | cut -c1-"$hash_length"
@@ -20,16 +20,16 @@ path_hash() {
 }
 
 acp_workspace_scope() {
-  tmux_option @acp_hub_workspace_scope "project"
+  tmux_option @vanzi_hub_workspace_scope "project"
 }
 
 acp_global_session_name() {
-  tmux_option @acp_hub_workspace_session "acp-hub"
+  tmux_option @vanzi_hub_workspace_session "vanzi-hub"
 }
 
 acp_project_session_name() {
   project_path="$1"
-  prefix="$(tmux_option @acp_hub_session_prefix acp)"
+  prefix="$(tmux_option @vanzi_hub_session_prefix vz)"
   project_slug="$(safe_name "$(basename "$project_path")")"
   project_hash="$(path_hash "$project_path")"
 
@@ -38,15 +38,15 @@ acp_project_session_name() {
 
 # Friendly session resolution: sessions are named acp-<slug> (with -2/-3 when
 # another project owns the slug) so tree views read cleanly. Identity lives in
-# the @acp_hub_project_path session option, not the name; the legacy
+# the @vanzi_hub_project_path session option, not the name; the legacy
 # acp-<slug>-<hash> deterministic name is still honored so live sessions from
 # older versions keep working until they die.
 acp_project_session() {
   project_path="$1"
-  prefix="$(tmux_option @acp_hub_session_prefix acp)"
+  prefix="$(tmux_option @vanzi_hub_session_prefix vz)"
   tab="$(printf '\t')"
 
-  found="$(tmux list-sessions -F "#{session_name}${tab}#{@acp_hub_project_path}" 2>/dev/null |
+  found="$(tmux list-sessions -F "#{session_name}${tab}#{@vanzi_hub_project_path}" 2>/dev/null |
     awk -F "\t" -v pre="$prefix-" -v path="$project_path" \
       'index($1, pre) == 1 && $2 == path { print $1; exit }')"
   if [ -n "$found" ]; then
@@ -82,7 +82,7 @@ acp_session_name() {
 }
 
 is_acp_session() {
-  prefix="$(tmux_option @acp_hub_session_prefix acp)"
+  prefix="$(tmux_option @vanzi_hub_session_prefix vz)"
   workspace="$(acp_global_session_name)"
 
   case "$1" in
@@ -110,7 +110,7 @@ current_acp_window_for() {
   current_provider="$3"
 
   tmux has-session -t "$current_session" 2>/dev/null || return 1
-  tmux list-windows -t "$current_session" -F "#{@acp_hub_project_path}|#{@acp_hub_provider}|#{@acp_hub_action}|#{@acp_hub_status}|#{@acp_hub_updated_at}|#{window_activity}|#{window_id}" 2>/dev/null |
+  tmux list-windows -t "$current_session" -F "#{@vanzi_hub_project_path}|#{@vanzi_hub_provider}|#{@vanzi_hub_action}|#{@vanzi_hub_status}|#{@vanzi_hub_updated_at}|#{window_activity}|#{window_id}" 2>/dev/null |
     awk -F "|" -v project="$current_project_path" -v provider="$current_provider" '
       $1 == project && $2 == provider && $3 != "menu" && $4 != "closed" && $4 != "stopped" && $4 != "error" {
         score = $5 != "" ? $5 : sprintf("%020d", $6)
@@ -130,7 +130,7 @@ last_acp_window_for_project() {
   current_project_path="$2"
 
   tmux has-session -t "$current_session" 2>/dev/null || return 1
-  tmux list-windows -t "$current_session" -F "#{window_active}|#{@acp_hub_project_path}|#{@acp_hub_action}|#{pane_dead}|#{@acp_hub_updated_at}|#{window_activity}|#{window_id}" 2>/dev/null |
+  tmux list-windows -t "$current_session" -F "#{window_active}|#{@vanzi_hub_project_path}|#{@vanzi_hub_action}|#{pane_dead}|#{@vanzi_hub_updated_at}|#{window_activity}|#{window_id}" 2>/dev/null |
     awk -F "|" -v project="$current_project_path" '
       $2 == project && $3 != "menu" && $4 != "1" {
         if ($1 == "1") {
@@ -200,7 +200,7 @@ cleanup_workspace_windows() {
 
   tmux has-session -t "$cleanup_session" 2>/dev/null || return 0
 
-  tmux list-windows -t "$cleanup_session" -F "#{window_id}|#{window_name}|#{@acp_hub_project_path}|#{@acp_hub_provider}|#{@acp_hub_chat_id}|#{@acp_hub_action}" 2>/dev/null |
+  tmux list-windows -t "$cleanup_session" -F "#{window_id}|#{window_name}|#{@vanzi_hub_project_path}|#{@vanzi_hub_provider}|#{@vanzi_hub_chat_id}|#{@vanzi_hub_action}" 2>/dev/null |
     while IFS="$cleanup_separator" read -r cleanup_window_id cleanup_window_name cleanup_project_path cleanup_provider cleanup_chat_id cleanup_action; do
       [ -n "$cleanup_window_id" ] || continue
       [ -n "$cleanup_project_path" ] || continue
@@ -266,21 +266,21 @@ set_window_metadata() {
     *) provider_icon="◆" ;;
   esac
 
-  tmux set-window-option -t "$target" -q @acp_hub_provider "$provider"
-  tmux set-window-option -t "$target" -q @acp_hub_provider_short "$provider_short"
-  tmux set-window-option -t "$target" -q @acp_hub_provider_icon "$provider_icon"
-  tmux set-window-option -t "$target" -q @acp_hub_chat_id "$chat_id"
-  tmux set-window-option -t "$target" -q @acp_hub_action "$action"
-  tmux set-window-option -t "$target" -q @acp_hub_project_path "$project_path"
-  tmux set-window-option -t "$target" -q @acp_hub_project_name "$project_name"
-  tmux set-window-option -t "$target" -q @acp_hub_project_hash "$(path_hash "$project_path")"
-  tmux set-window-option -t "$target" -q @acp_hub_status "starting"
-  tmux set-window-option -t "$target" -q @acp_hub_status_glyph "◌"
-  tmux set-window-option -t "$target" -q @acp_hub_status_detail "$status_detail"
-  tmux set-window-option -t "$target" -q @acp_hub_mode ""
-  tmux set-window-option -t "$target" -q @acp_hub_model ""
-  tmux set-window-option -t "$target" -q @acp_hub_effort ""
-  tmux set-window-option -t "$target" -q @acp_hub_title "$window_title"
+  tmux set-window-option -t "$target" -q @vanzi_hub_provider "$provider"
+  tmux set-window-option -t "$target" -q @vanzi_hub_provider_short "$provider_short"
+  tmux set-window-option -t "$target" -q @vanzi_hub_provider_icon "$provider_icon"
+  tmux set-window-option -t "$target" -q @vanzi_hub_chat_id "$chat_id"
+  tmux set-window-option -t "$target" -q @vanzi_hub_action "$action"
+  tmux set-window-option -t "$target" -q @vanzi_hub_project_path "$project_path"
+  tmux set-window-option -t "$target" -q @vanzi_hub_project_name "$project_name"
+  tmux set-window-option -t "$target" -q @vanzi_hub_project_hash "$(path_hash "$project_path")"
+  tmux set-window-option -t "$target" -q @vanzi_hub_status "starting"
+  tmux set-window-option -t "$target" -q @vanzi_hub_status_glyph "◌"
+  tmux set-window-option -t "$target" -q @vanzi_hub_status_detail "$status_detail"
+  tmux set-window-option -t "$target" -q @vanzi_hub_mode ""
+  tmux set-window-option -t "$target" -q @vanzi_hub_model ""
+  tmux set-window-option -t "$target" -q @vanzi_hub_effort ""
+  tmux set-window-option -t "$target" -q @vanzi_hub_title "$window_title"
   # Window-status labels are not re-rendered on option changes; force it.
   tmux refresh-client -S 2>/dev/null || true
 }
@@ -290,19 +290,19 @@ shell_quote() {
 }
 
 popup_width() {
-  tmux_option @acp_hub_popup_width "90%"
+  tmux_option @vanzi_hub_popup_width "90%"
 }
 
 popup_height() {
-  tmux_option @acp_hub_popup_height "85%"
+  tmux_option @vanzi_hub_popup_height "85%"
 }
 
 node_bin() {
-  tmux_option @acp_hub_node "node"
+  tmux_option @vanzi_hub_node "node"
 }
 
 default_agent() {
-  tmux_option @acp_hub_default_agent "codex"
+  tmux_option @vanzi_hub_default_agent "codex"
 }
 
 set_workspace_metadata() {
@@ -311,19 +311,19 @@ set_workspace_metadata() {
   parent_client="$3"
   parent_pane="$4"
 
-  tmux set-option -t "$session" -q @acp_hub_project_path "$project_path"
-  tmux set-option -t "$session" -q @acp_hub_project_name "$(basename "$project_path")"
-  tmux set-option -t "$session" -q @acp_hub_project_hash "$(path_hash "$project_path")"
-  tmux set-option -t "$session" -q @acp_hub_parent_client "$parent_client"
-  tmux set-option -t "$session" -q @acp_hub_parent_pane "$parent_pane"
+  tmux set-option -t "$session" -q @vanzi_hub_project_path "$project_path"
+  tmux set-option -t "$session" -q @vanzi_hub_project_name "$(basename "$project_path")"
+  tmux set-option -t "$session" -q @vanzi_hub_project_hash "$(path_hash "$project_path")"
+  tmux set-option -t "$session" -q @vanzi_hub_parent_client "$parent_client"
+  tmux set-option -t "$session" -q @vanzi_hub_parent_pane "$parent_pane"
 
   # Inside the ACP workspace, show minimal chat labels in the status bar:
   # provider icon (accent-colored), renameable title, and a status glyph only
   # when the chat needs attention (busy/permission/auth/error) — idle is quiet.
-  acp_provider_style="#{?#{==:#{@acp_hub_provider},claude},#[fg=colour170],#{?#{==:#{@acp_hub_provider},codex},#[fg=colour43],#[fg=colour39]}}"
-  acp_icon="#{?#{@acp_hub_provider_icon},#{@acp_hub_provider_icon},#{@acp_hub_provider_short}}"
-  acp_attention="#{?#{m/r:^(responding|thinking|working|planning|starting|cancelling|permission|auth|error)$,#{@acp_hub_status}}, #{?#{==:#{@acp_hub_status},error},#[fg=red],#{?#{m/r:^(permission|auth)$,#{@acp_hub_status}},#[fg=yellow],#[fg=cyan]}}#{@acp_hub_status_glyph}#[default],}"
-  acp_window_status_format=" $acp_provider_style$acp_icon#[default] #{?#{@acp_hub_title},#{@acp_hub_title},#W}$acp_attention "
+  acp_provider_style="#{?#{==:#{@vanzi_hub_provider},claude},#[fg=colour170],#{?#{==:#{@vanzi_hub_provider},codex},#[fg=colour43],#[fg=colour39]}}"
+  acp_icon="#{?#{@vanzi_hub_provider_icon},#{@vanzi_hub_provider_icon},#{@vanzi_hub_provider_short}}"
+  acp_attention="#{?#{m/r:^(responding|thinking|working|planning|starting|cancelling|permission|auth|error)$,#{@vanzi_hub_status}}, #{?#{==:#{@vanzi_hub_status},error},#[fg=red],#{?#{m/r:^(permission|auth)$,#{@vanzi_hub_status}},#[fg=yellow],#[fg=cyan]}}#{@vanzi_hub_status_glyph}#[default],}"
+  acp_window_status_format=" $acp_provider_style$acp_icon#[default] #{?#{@vanzi_hub_title},#{@vanzi_hub_title},#W}$acp_attention "
   tmux set-option -t "$session" -q window-status-format "$acp_window_status_format"
   tmux set-option -t "$session" -q window-status-current-format "$acp_window_status_format"
   tmux set-option -t "$session" -q window-status-separator ""

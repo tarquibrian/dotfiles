@@ -10,4 +10,4 @@ PANE="${1:-}"
 TITLE="${2:-}"
 [ -n "$TITLE" ] || exit 0
 
-exec "$(node_bin)" "$CURRENT_DIR/bin/acp-hub.mjs" tmux-action --action rename --pane "$PANE" --value "$TITLE"
+exec "$(node_bin)" "$CURRENT_DIR/bin/vanzi-hub.mjs" tmux-action --action rename --pane "$PANE" --value "$TITLE"
