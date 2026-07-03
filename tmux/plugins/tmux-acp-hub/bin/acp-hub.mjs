@@ -96,6 +96,24 @@ function coloredProviderIcon(chat) {
   return accent ? `${accent}${icon}${colors.reset || ""}` : icon;
 }
 
+// Compact relative age for chat lists: now, 37m, 8h, 2d, 3w, 2mo, 1y.
+function formatRelativeAge(value) {
+  const time = Date.parse(value || "");
+  if (!Number.isFinite(time)) return "";
+
+  const seconds = Math.max(0, (Date.now() - time) / 1000);
+  if (seconds < 60) return "now";
+  const minutes = seconds / 60;
+  if (minutes < 60) return `${Math.floor(minutes)}m`;
+  const hours = minutes / 60;
+  if (hours < 24) return `${Math.floor(hours)}h`;
+  const days = hours / 24;
+  if (days < 7) return `${Math.floor(days)}d`;
+  if (days < 35) return `${Math.floor(days / 7)}w`;
+  if (days < 365) return `${Math.floor(days / 30)}mo`;
+  return `${Math.floor(days / 365)}y`;
+}
+
 function providerAccentSeq(provider) {
   if (!process.stdout.isTTY) return "";
   const code = PROVIDER_ACCENT_CODES[normalizeToken(provider)] || PROVIDER_ACCENT_FALLBACK;
@@ -2886,7 +2904,9 @@ class PopupUi {
 
     const chatEntry = (chat) => {
       const title = truncateText(cleanInline(chat.title || chat.id), 48);
-      const meta = [chat.mode, chatConfigLabel(chat)].filter(Boolean).join(" · ");
+      const meta = [formatRelativeAge(chat.updatedAt), chat.mode, chatConfigLabel(chat)]
+        .filter(Boolean)
+        .join(" · ");
       // Saved is the default state of every stored chat; showing it on each
       // row is noise. Status appears only for live chats.
       const status = chat.active ? `  ${statusIndicator(chat.status)}` : "";
@@ -3120,7 +3140,9 @@ class PopupUi {
       for (const chat of groupChats) {
         const status = chat.active ? `  ${statusIndicator(chat.status)}` : "";
         const title = truncateText(cleanInline(chat.title || chat.id), 60);
-        const meta = [chat.mode, chatConfigLabel(chat)].filter(Boolean).join(" · ");
+        const meta = [formatRelativeAge(chat.updatedAt), chat.mode, chatConfigLabel(chat)]
+          .filter(Boolean)
+          .join(" · ");
         this.logLine(
           `  ${c("dim", `c${index}`)}  ${coloredProviderIcon(chat)} ${c("bold", title)}${status}${
             meta ? `  ${c("dim", meta)}` : ""
@@ -4100,7 +4122,9 @@ class PopupUi {
 
       const isCurrent = chat.id === this.currentChat?.id;
       const title = truncateText(cleanInline(chat.title || chat.id), 44);
-      const meta = [chat.mode, chatConfigLabel(chat)].filter(Boolean).join(" · ");
+      const meta = [formatRelativeAge(chat.updatedAt), chat.mode, chatConfigLabel(chat)]
+        .filter(Boolean)
+        .join(" · ");
       const status = chat.active ? `  ${statusIndicator(chat.status)}` : "";
       items.push({
         label: `${coloredProviderIcon(chat)} ${c("bold", title)}${status}${
@@ -4298,10 +4322,10 @@ class PopupUi {
 
       const status = chat.active ? ` · ${chat.status}` : "";
       const title = truncateText(cleanInline(chat.title || chat.id), 46);
-      const session = shortSession(chat.sessionId);
       const config = chatConfigLabel(chat);
+      const age = formatRelativeAge(chat.updatedAt);
       items.push({
-        label: `${providerIconFor(chat.provider, chat)} ${title}${status}${config ? ` · ${config}` : ""}${session ? ` ${session}` : ""}`,
+        label: `${providerIconFor(chat.provider, chat)} ${title}${status}${config ? ` · ${config}` : ""}${age ? ` · ${age}` : ""}`,
         command: tmuxRunWorkspace(chat.cwd, context, chat.provider, chat.id),
       });
     }
@@ -9552,8 +9576,9 @@ async function runTmuxMenu(args) {
     for (const chat of orderProjectChats(chats)) {
       const status = chat.active ? ` · ${chat.status}` : "";
       const title = truncateText(chat.title || chat.id, 42);
+      const age = formatRelativeAge(chat.updatedAt);
       add(
-        `${providerIconFor(chat.provider, chat)} ${title}${status}`,
+        `${providerIconFor(chat.provider, chat)} ${title}${status}${age ? ` · ${age}` : ""}`,
         "",
         tmuxRunWorkspace(cwd, context, chat.provider, chat.id),
       );
@@ -9600,8 +9625,9 @@ async function runTmuxToggleMenu(args) {
     .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
   for (const chat of localChats.slice(0, 4)) {
     const status = chat.active ? ` · ${chat.status || "idle"}` : "";
+    const age = formatRelativeAge(chat.updatedAt);
     items.push({
-      label: `${providerIconFor(chat.provider, chat)} ${truncateText(cleanInline(chat.title || chat.id), 32)}${status}`,
+      label: `${providerIconFor(chat.provider, chat)} ${truncateText(cleanInline(chat.title || chat.id), 32)}${status}${age ? ` · ${age}` : ""}`,
       key: "",
       command: tmuxRunWorkspace(cwd, context, chat.provider, chat.id, "open"),
     });
@@ -9628,8 +9654,9 @@ async function runTmuxToggleMenu(args) {
     items.push({ separator: true });
     for (const chat of remoteChats) {
       const status = chat.active ? ` · ${chat.status || "idle"}` : "";
+      const age = formatRelativeAge(chat.updatedAt);
       items.push({
-        label: `${providerIconFor(chat.provider, chat)} ${truncateText(cleanInline(chat.title || chat.id), 28)} · ${chat.projectName}${status}`,
+        label: `${providerIconFor(chat.provider, chat)} ${truncateText(cleanInline(chat.title || chat.id), 28)} · ${chat.projectName}${status}${age ? ` · ${age}` : ""}`,
         key: "",
         command: tmuxRunWorkspace(chat.cwd, context, chat.provider, chat.id, "open"),
       });
@@ -10771,4 +10798,5 @@ export {
   hasPendingMarkdownTable,
   pickerFilterEntries,
   pickerNextIndex,
+  formatRelativeAge,
 };

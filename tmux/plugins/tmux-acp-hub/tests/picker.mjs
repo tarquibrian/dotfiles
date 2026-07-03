@@ -2,7 +2,12 @@
 // Unit tests for the interactive picker's pure logic: fzf-style filtering and
 // header-skipping selection movement, plus the menu item builder.
 import assert from "node:assert/strict";
-import { PopupUi, pickerFilterEntries, pickerNextIndex } from "../bin/acp-hub.mjs";
+import {
+  PopupUi,
+  pickerFilterEntries,
+  pickerNextIndex,
+  formatRelativeAge,
+} from "../bin/acp-hub.mjs";
 
 const strip = (value) => String(value).replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, "");
 
@@ -109,6 +114,20 @@ assert.equal(pickerNextIndex(entries, 1, 10), 5, "large jumps clamp at the last 
 
   const newItem = items.find((item) => item.value?.type === "new" && item.value.provider === "claude");
   assert.ok(newItem, "new-chat entry carries provider value");
+}
+
+// --- formatRelativeAge ----------------------------------------------------------
+{
+  const ago = (ms) => new Date(Date.now() - ms).toISOString();
+  assert.equal(formatRelativeAge(ago(10 * 1000)), "now");
+  assert.equal(formatRelativeAge(ago(37 * 60 * 1000)), "37m");
+  assert.equal(formatRelativeAge(ago(8 * 3600 * 1000)), "8h");
+  assert.equal(formatRelativeAge(ago(2 * 86400 * 1000)), "2d");
+  assert.equal(formatRelativeAge(ago(21 * 86400 * 1000)), "3w");
+  assert.equal(formatRelativeAge(ago(90 * 86400 * 1000)), "3mo");
+  assert.equal(formatRelativeAge(ago(800 * 86400 * 1000)), "2y");
+  assert.equal(formatRelativeAge(""), "", "missing timestamp renders nothing");
+  assert.equal(formatRelativeAge("garbage"), "");
 }
 
 console.log("picker test passed");
