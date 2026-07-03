@@ -202,16 +202,19 @@ function providerAccentSeq(provider) {
 // One shaded full-width row of a fenced code block. The background carries
 // across soft-wrapped continuations (wrapAnsiLine re-opens SGR state), so long
 // code lines stay inside the band.
-function codeBlockLine(content, { dim = false } = {}) {
+function codeBlockLine(content, { dim = false, width = null } = {}) {
   if (!process.stdout.isTTY) return content;
-  const width = Math.max(24, (process.stdout.columns || 80) - 1);
-  const padded = padAnsiToWidth(` ${content}`, width);
+  const target = width ?? Math.max(24, (process.stdout.columns || 80) - 1);
+  // Fixed-width targets (picker preview pane) clip long code lines so the
+  // padded background never spills into a soft-wrap.
+  const body = width ? truncateAnsiToWidth(` ${content}`, target) : ` ${content}`;
+  const padded = padAnsiToWidth(body, target);
   return `${colors.codeBg}${dim ? colors.dim : ""}${padded}${colors.reset}`;
 }
 
-function codeFenceHeader(lang) {
+function codeFenceHeader(lang, width = null) {
   if (!lang) return "";
-  return codeBlockLine(lang, { dim: true });
+  return codeBlockLine(lang, { dim: true, width });
 }
 const MAX_ATTACHMENT_CHIP_ROWS = 2;
 const FILE_MENTION_LIMIT = 3000;
@@ -6073,7 +6076,7 @@ class PopupUi {
     const previewWidth = previewActive ? width - listWidth - 3 : 0;
     const previewLines = previewActive
       ? formatChatPreview(state.previewData?.events, previewWidth, capacity, (text) =>
-          this.renderMarkdownDetached(text),
+          this.renderMarkdownDetached(text, previewWidth),
         )
       : [];
     const previewPending = previewActive && state.previewKey && !state.previewData;
@@ -7011,7 +7014,7 @@ class PopupUi {
     this.flushChunkBuffer();
   }
 
-  renderMarkdown(text) {
+  renderMarkdown(text, { width = null } = {}) {
     const input = String(text || "");
     const hasTrailingNewline = input.endsWith("\n");
     const lines = input.split("\n");
@@ -7024,13 +7027,13 @@ class PopupUi {
 
       if (fence) {
         this.markdownFence = !this.markdownFence;
-        output.push(this.markdownFence && fence[1] ? codeFenceHeader(fence[1]) : "");
+        output.push(this.markdownFence && fence[1] ? codeFenceHeader(fence[1], width) : "");
         index += 1;
         continue;
       }
 
       if (this.markdownFence) {
-        output.push(codeBlockLine(line));
+        output.push(codeBlockLine(line, { width }));
         index += 1;
         continue;
       }
@@ -7048,7 +7051,7 @@ class PopupUi {
         continue;
       }
 
-      output.push(this.renderMarkdownLine(line));
+      output.push(this.renderMarkdownLine(line, width));
       index += 1;
     }
 
@@ -7059,21 +7062,21 @@ class PopupUi {
   // renderMarkdown for text outside the transcript stream (picker preview):
   // the fence flag is streaming state shared with the live chunk machine, so
   // it must survive this call untouched.
-  renderMarkdownDetached(text) {
+  renderMarkdownDetached(text, width = null) {
     const savedFence = this.markdownFence;
     this.markdownFence = false;
     try {
-      return this.renderMarkdown(text);
+      return this.renderMarkdown(text, { width });
     } finally {
       this.markdownFence = savedFence;
     }
   }
 
-  renderMarkdownLine(line) {
+  renderMarkdownLine(line, width = null) {
     const heading = line.match(/^(#{1,6})\s+(.+)$/);
     if (heading) return c("bold", renderInlineMarkdown(heading[2].trim()));
 
-    if (/^\s*[-*_]{3,}\s*$/.test(line)) return c("dim", horizontalRuleLine());
+    if (/^\s*[-*_]{3,}\s*$/.test(line)) return c("dim", horizontalRuleLine(width));
 
     const quote = line.match(/^(\s*)>\s?(.*)$/);
     if (quote) return `${quote[1]}${c("dim", "|")} ${renderInlineMarkdown(quote[2])}`;
@@ -8587,9 +8590,9 @@ function truncateAnsiText(value, maxLength) {
   return truncateAnsiToWidth(String(value || ""), maxLength);
 }
 
-function horizontalRuleLine() {
-  const columns = Math.max(24, (process.stdout.columns || 80) - 1);
-  return "─".repeat(Math.min(columns, 96));
+function horizontalRuleLine(width = null) {
+  const columns = width ?? Math.max(24, (process.stdout.columns || 80) - 1);
+  return "─".repeat(Math.max(1, Math.min(columns, 96)));
 }
 
 function activityDividerLine() {
