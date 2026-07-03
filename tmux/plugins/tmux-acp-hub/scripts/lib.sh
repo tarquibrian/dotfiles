@@ -36,6 +36,40 @@ acp_project_session_name() {
   printf "%s-%s-%s" "$prefix" "$project_slug" "$project_hash"
 }
 
+# Friendly session resolution: sessions are named acp-<slug> (with -2/-3 when
+# another project owns the slug) so tree views read cleanly. Identity lives in
+# the @acp_hub_project_path session option, not the name; the legacy
+# acp-<slug>-<hash> deterministic name is still honored so live sessions from
+# older versions keep working until they die.
+acp_project_session() {
+  project_path="$1"
+  prefix="$(tmux_option @acp_hub_session_prefix acp)"
+  tab="$(printf '\t')"
+
+  found="$(tmux list-sessions -F "#{session_name}${tab}#{@acp_hub_project_path}" 2>/dev/null |
+    awk -F "\t" -v pre="$prefix-" -v path="$project_path" \
+      'index($1, pre) == 1 && $2 == path { print $1; exit }')"
+  if [ -n "$found" ]; then
+    printf '%s\n' "$found"
+    return
+  fi
+
+  legacy="$(acp_project_session_name "$project_path")"
+  if tmux has-session -t "=$legacy" 2>/dev/null; then
+    printf '%s\n' "$legacy"
+    return
+  fi
+
+  base="$prefix-$(safe_name "$(basename "$project_path")")"
+  name="$base"
+  n=2
+  while tmux has-session -t "=$name" 2>/dev/null; do
+    name="$base-$n"
+    n=$((n + 1))
+  done
+  printf '%s\n' "$name"
+}
+
 acp_session_name() {
   project_path="${1:-}"
 
@@ -44,7 +78,7 @@ acp_session_name() {
     return
   fi
 
-  acp_project_session_name "$project_path"
+  acp_project_session "$project_path"
 }
 
 is_acp_session() {

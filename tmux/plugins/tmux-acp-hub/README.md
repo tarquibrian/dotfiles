@@ -62,7 +62,10 @@ The old `tmux-agent-hub` directory is left installed as a rollback path. The ACP
 hub owns the active bindings while it is loaded from `tmux/conf.d/20-plugins.conf`.
 
 `prefix+m` opens an existing internal tmux workspace for the current project,
-named `acp-project-hash` by default. When no live or saved chat exists for the
+named `acp-<project>` (with a `-2`/`-3` suffix when two projects share a
+basename; the owning project is tracked in the `@acp_hub_project_path`
+session option, and legacy `acp-project-hash` sessions are reused while they
+live). When no live or saved chat exists for the
 project, a native tmux menu offers a new chat here (one entry per provider,
 default first) plus the most recent chats open in other projects so you can
 jump to one instead; only when the hub has no chats anywhere does it create a

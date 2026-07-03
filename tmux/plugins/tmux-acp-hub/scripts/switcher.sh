@@ -18,7 +18,7 @@ if is_acp_session "$CURRENT_SESSION"; then
 
   # Window rows: icon · fixed-width title · status · last activity · meta.
   # Titles are clipped with an ellipsis and padded so the columns line up.
-  chat_line="$provider_style$icon#[default] #[bold]#{p32:#{=/30/…:$title}}#[default] $status_style$glyph#{p11:#{@acp_hub_status}}#[default] #[fg=colour244]#{t/f/%%R:window_activity}  $meta#[default]"
+  chat_line="$provider_style$icon#[default] #[bold]#{p32:#{=/30/…:$title}}#[default] $status_style$glyph#{p11:#{@acp_hub_status}}#[default] #[fg=colour244]#{t/f/%R:window_activity}  $meta#[default]"
   # Session rows (the tree parents) read as the project instead of the raw
   # acp-<slug>-<hash> name; the active window's options carry the path.
   session_line="#[bold]▣ #{?#{@acp_hub_project_path},#{b:@acp_hub_project_path},#{session_name}}#[default]  #[fg=colour244]#{@acp_hub_project_path}#[default]"
