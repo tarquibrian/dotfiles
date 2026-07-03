@@ -27,9 +27,9 @@ Fresh ACP-based agent hub for tmux popups.
 - `prefix+0`: open Claude for the current project.
 - `prefix+(`: create a new Codex chat for the current project.
 - `prefix+)`: create a new Claude chat for the current project.
-- `prefix+s`: outside the popup, open normal tmux sessions; inside `acp-*`,
-  open the tmux tree selector for valid ACP chats/windows, sorted by name with
-  project, provider, status, mode, title, and status detail.
+- `prefix+s`: outside the popup, open normal tmux sessions (ACP workspaces
+  hidden); inside `acp-*`, open the interactive ACP menu — same flow as
+  `prefix+M`, switching the current client in place.
 - `prefix+,`: inside an ACP workspace, rename the **chat** (daemon title +
   status-bar label); outside, the normal tmux window rename.
 - `prefix+x` / `prefix+&`: inside an ACP workspace, open a close menu — close
@@ -68,10 +68,10 @@ chat directly with the default provider. Those workspaces are hidden from the no
 `prefix+s` session chooser, but inside the popup they behave like tmux:
 `prefix+m` detaches/minimizes, `prefix+9` selects or creates the Codex window
 for the current project, and `prefix+0` selects or creates the Claude window
-for the current project. `prefix+s` inside any ACP workspace opens the normal
-tmux tree-style ACP chat selector with chats from all project ACP workspaces, so
-you can jump between project agents without visiting the normal tmux project
-session first. Mini action menus live under `prefix+y`.
+for the current project. `prefix+s` inside any ACP workspace opens the
+interactive ACP menu (same as `prefix+M`), so you can jump between project
+agents without visiting the normal tmux project session first. Mini action
+menus live under `prefix+y`.
 Set `@acp_hub_workspace_scope` to `global` to restore the single `acp-hub`
 workspace mode.
 Window names are deterministic and used internally for identity: they look like
@@ -390,8 +390,8 @@ chat; the composer footer shows a `+N mcp` segment.
 - `prefix+y`: opens Command Center; Model, Effort, Config, Modes, Access,
   Roots, New Chat, Rename, Cancel, and Close should use tmux UI rather than
   writing control text into the chat.
-- `prefix+s`: outside ACP, shows normal tmux sessions; inside ACP, shows the
-  tree-style ACP chat/window selector.
+- `prefix+s`: outside ACP, shows normal tmux sessions; inside ACP, opens the
+  interactive ACP menu (same as `prefix+M`).
 - `prefix+9` / `prefix+0`: open or focus Codex/Claude for the current project.
 - `prefix+(` / `prefix+)`: create new Codex/Claude chats for the current
   project.
