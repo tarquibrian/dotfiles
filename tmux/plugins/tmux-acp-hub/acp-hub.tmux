@@ -43,7 +43,7 @@ fi
 
 # Outside the ACP popup this is the normal tmux session chooser. Inside an
 # acp-* popup workspace it becomes the ACP chat/window chooser with live status.
-tmux bind-key s run-shell "sh \"$CURRENT_DIR/scripts/switcher.sh\" \"#{pane_current_path}\" \"#{session_name}\" \"#{client_name}\" \"#{pane_id}\""
+tmux bind-key s run-shell "sh \"$CURRENT_DIR/scripts/switcher.sh\" \"#{session_name}\" \"#{pane_id}\""
 
 SESSION_PREFIX="$(tmux show-option -gqv @acp_hub_session_prefix)"
 [ -n "$SESSION_PREFIX" ] || SESSION_PREFIX="acp"
