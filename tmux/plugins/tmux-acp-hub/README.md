@@ -28,8 +28,10 @@ Fresh ACP-based agent hub for tmux popups.
 - `prefix+(`: create a new Codex chat for the current project.
 - `prefix+)`: create a new Claude chat for the current project.
 - `prefix+s`: outside the popup, open normal tmux sessions; inside `acp-*`,
-  open the tmux tree selector for valid ACP chats/windows, sorted by name with
-  project, provider, status, mode, title, and status detail.
+  open the tmux tree selector for live ACP chats sorted by recent activity —
+  aligned columns (icon, title, status, last-activity time, model/effort),
+  session rows read as the project name, and the bottom pane previews the
+  selected chat's real screen.
 - `prefix+,`: inside an ACP workspace, rename the **chat** (daemon title +
   status-bar label); outside, the normal tmux window rename.
 - `prefix+x` / `prefix+&`: inside an ACP workspace, open a close menu — close

@@ -15,7 +15,14 @@ if is_acp_session "$CURRENT_SESSION"; then
   meta="#{?#{@acp_hub_mode},#{@acp_hub_mode}  ,}#{?#{@acp_hub_model},#{@acp_hub_model} ,}#{?#{@acp_hub_effort},#{@acp_hub_effort}  ,}#{?#{@acp_hub_plan},steps #{@acp_hub_plan},}"
   status_style="#{?#{==:#{@acp_hub_status},error},#[fg=red],#{?#{==:#{@acp_hub_status},idle},#[fg=green],#{?#{==:#{@acp_hub_status},responding},#[fg=green],#{?#{==:#{@acp_hub_status},permission},#[fg=yellow],#{?#{==:#{@acp_hub_status},auth},#[fg=yellow],#{?#{==:#{@acp_hub_status},starting},#[fg=cyan],#[fg=colour244]}}}}}}"
   provider_style="#{?#{==:#{@acp_hub_provider},claude},#[fg=colour170],#{?#{==:#{@acp_hub_provider},codex},#[fg=colour43],#[fg=colour39]}}"
-  format="$provider_style$icon#[default] #[bold]$title#[default]  $status_style$glyph#{@acp_hub_status}#[default]  #[fg=colour244]$meta#[default]"
+
+  # Window rows: icon · fixed-width title · status · last activity · meta.
+  # Titles are clipped with an ellipsis and padded so the columns line up.
+  chat_line="$provider_style$icon#[default] #[bold]#{p32:#{=/30/…:$title}}#[default] $status_style$glyph#{p11:#{@acp_hub_status}}#[default] #[fg=colour244]#{t/f/%%R:window_activity}  $meta#[default]"
+  # Session rows (the tree parents) read as the project instead of the raw
+  # acp-<slug>-<hash> name; the active window's options carry the path.
+  session_line="#[bold]▣ #{?#{@acp_hub_project_path},#{b:@acp_hub_project_path},#{session_name}}#[default]  #[fg=colour244]#{@acp_hub_project_path}#[default]"
+  format="#{?window_format,$chat_line,$session_line}"
   prefix="$(tmux_option @acp_hub_session_prefix acp)"
   global_session="$(acp_global_session_name)"
 
@@ -34,9 +41,9 @@ if is_acp_session "$CURRENT_SESSION"; then
   fi
 
   if [ -n "$TARGET_PANE" ]; then
-    tmux choose-tree -Zw -O name -t "$TARGET_PANE" -f "$filter" -F "$format" "switch-client -t '%%'"
+    tmux choose-tree -Zw -O time -t "$TARGET_PANE" -f "$filter" -F "$format" "switch-client -t '%%'"
   else
-    tmux choose-tree -Zw -O name -f "$filter" -F "$format" "switch-client -t '%%'"
+    tmux choose-tree -Zw -O time -f "$filter" -F "$format" "switch-client -t '%%'"
   fi
   exit 0
 fi
