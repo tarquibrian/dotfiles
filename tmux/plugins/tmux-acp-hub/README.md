@@ -16,10 +16,13 @@ Fresh ACP-based agent hub for tmux popups.
   highlighted chat inline, `Ctrl+D` pressed twice deletes it permanently
   (the list refreshes in place), `Esc` clears the filter and then minimizes
   the popup — the menu stays alive so the next `prefix+M` reattaches
-  instantly. The list refreshes live while chats change state. Chats are
-  saved automatically (every event persists to the registry), so saved is
-  the default state: lists show a status only for live chats. Set
-  `ACP_HUB_INTERACTIVE_UI=0` for the old text menu.
+  instantly. The list refreshes live while chats change state. When the
+  popup is at least 96 columns wide, a preview pane on the right shows the
+  transcript tail of the highlighted chat — live and saved chats alike.
+  Chats needing attention (permission/auth/error) sort to the top of every
+  list. Chats are saved automatically (every event persists to the
+  registry), so saved is the default state: lists show a status only for
+  live chats. Set `ACP_HUB_INTERACTIVE_UI=0` for the old text menu.
 - `prefix+9`: open Codex for the current project.
 - `prefix+0`: open Claude for the current project.
 - `prefix+(`: create a new Codex chat for the current project.

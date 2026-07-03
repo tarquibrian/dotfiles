@@ -321,6 +321,15 @@ try {
   assert.equal(usageChat.usage.size, 200000);
   assert.equal(usageChat.usage.cost.amount, 0.12);
 
+  // chat_preview: the picker preview pane fetches the transcript tail for any
+  // known chat (live here; registry records use the same code path).
+  const preview = await hub.call("chat_preview", { chatId: chat.id });
+  assert.equal(preview.chatId, chat.id);
+  assert.equal(preview.active, true);
+  assert.ok(Array.isArray(preview.events) && preview.events.length > 0);
+  assert.ok(preview.events.some((event) => event.type === "user"));
+  await assert.rejects(hub.call("chat_preview", { chatId: "nope" }), /Unknown chat/);
+
   // plan: the latest plan is kept as chat state so a panel/footer can show live
   // step progress instead of only appending to the transcript.
   await hub.call("send_prompt", { chatId: chat.id, text: "draft a plan" });

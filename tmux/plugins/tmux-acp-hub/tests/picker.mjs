@@ -7,6 +7,7 @@ import {
   pickerFilterEntries,
   pickerNextIndex,
   formatRelativeAge,
+  formatChatPreview,
 } from "../bin/acp-hub.mjs";
 
 const strip = (value) => String(value).replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, "");
@@ -128,6 +129,53 @@ assert.equal(pickerNextIndex(entries, 1, 10), 5, "large jumps clamp at the last 
   assert.equal(formatRelativeAge(ago(800 * 86400 * 1000)), "2y");
   assert.equal(formatRelativeAge(""), "", "missing timestamp renders nothing");
   assert.equal(formatRelativeAge("garbage"), "");
+}
+
+// --- formatChatPreview ----------------------------------------------------------
+{
+  const strip = (value) => value.replace(/\[[0-9;]*m/g, "");
+  const events = [
+    { type: "user", text: "hola" },
+    { type: "agent_chunk", text: "Hola. ¿En qué " },
+    { type: "agent_chunk", text: "te ayudo?" },
+    { type: "thought_chunk", text: "reasoning noise" },
+    { type: "tool_call", title: "Read file", kind: "read" },
+    { type: "tool_update", title: "Read file", status: "completed" },
+    { type: "system", level: "info", text: "Commands available: 12" },
+    { type: "plan", entries: [{}, {}, {}] },
+    { type: "error", text: "boom" },
+  ];
+
+  const lines = formatChatPreview(events, 40, 20).map(strip);
+  assert.ok(lines.some((line) => line.includes("❯ hola")), "user line present");
+  assert.ok(
+    lines.some((line) => line.includes("Hola. ¿En qué te ayudo?")),
+    "agent chunks coalesce into one paragraph",
+  );
+  assert.ok(lines.some((line) => line.includes("⚙ Read file")), "tool call shown");
+  assert.ok(lines.some((line) => line.includes("▸ plan · 3 steps")), "plan shown");
+  assert.ok(lines.some((line) => line.includes("✗ boom")), "error shown");
+  assert.ok(!lines.some((line) => line.includes("reasoning")), "thoughts skipped");
+  assert.ok(!lines.some((line) => line.includes("Commands available")), "system noise skipped");
+
+  // Tail cap: only the last maxLines survive, most recent content wins.
+  const many = [];
+  for (let i = 0; i < 60; i += 1) many.push({ type: "user", text: `msg ${i}` });
+  const tail = formatChatPreview(many, 40, 5).map(strip);
+  assert.ok(tail.length >= 4 && tail.length <= 5, "tail capped at maxLines");
+  assert.ok(tail.some((line) => line.includes("msg 59")), "most recent message kept");
+
+  // Long text wraps to width.
+  const wrapped = formatChatPreview(
+    [{ type: "agent_chunk", text: "palabra ".repeat(30) }],
+    20,
+    30,
+  ).map(strip);
+  assert.ok(wrapped.length > 3, "long paragraph wraps into multiple lines");
+  assert.ok(wrapped.every((line) => line.length <= 20), "wrapped lines respect width");
+
+  assert.deepEqual(formatChatPreview(null, 40, 10), []);
+  assert.deepEqual(formatChatPreview([], 4, 10), []);
 }
 
 console.log("picker test passed");

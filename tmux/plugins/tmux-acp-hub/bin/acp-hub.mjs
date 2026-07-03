@@ -96,6 +96,66 @@ function coloredProviderIcon(chat) {
   return accent ? `${accent}${icon}${colors.reset || ""}` : icon;
 }
 
+// Render a transcript tail into plain wrapped lines for the picker preview
+// pane. Streaming chunks are coalesced into paragraphs; reasoning, tool
+// updates, and adapter logs are noise at this zoom level and are skipped.
+function formatChatPreview(events, width, maxLines) {
+  if (!Array.isArray(events) || width < 8 || maxLines < 1) return [];
+
+  const out = [];
+  const push = (line) => {
+    out.push(line);
+    // Keep the working set bounded; only the tail survives anyway.
+    if (out.length > maxLines * 4) out.splice(0, out.length - maxLines * 2);
+  };
+  const pushWrapped = (text) => {
+    for (const paragraph of String(text || "").split("\n")) {
+      if (!paragraph.trim()) continue;
+      for (const line of wrapAnsiLine(paragraph, width)) push(line);
+    }
+  };
+
+  let agentBuffer = "";
+  const flushAgent = () => {
+    if (agentBuffer.trim()) pushWrapped(agentBuffer);
+    agentBuffer = "";
+  };
+
+  for (const event of events) {
+    switch (event?.type) {
+      case "user":
+        flushAgent();
+        if (out.length) push("");
+        pushWrapped(`${c("cyan", "❯")} ${event.text || ""}`);
+        push("");
+        break;
+      case "agent_chunk":
+        agentBuffer += event.text || "";
+        break;
+      case "tool_call":
+        flushAgent();
+        push(c("dim", truncateAnsiToWidth(`⚙ ${cleanInline(event.title || event.kind || "tool")}`, width)));
+        break;
+      case "plan":
+        flushAgent();
+        push(c("dim", `▸ plan · ${(event.entries || []).length} steps`));
+        break;
+      case "error":
+        flushAgent();
+        pushWrapped(c("red", `✗ ${cleanInline(event.text || "")}`));
+        break;
+      default:
+        break;
+    }
+  }
+  flushAgent();
+
+  while (out.length && !out[out.length - 1]) out.pop();
+  const tail = out.slice(-maxLines);
+  while (tail.length && !tail[0]) tail.shift();
+  return tail;
+}
+
 // Compact relative age for chat lists: now, 37m, 8h, 2d, 3w, 2mo, 1y.
 function formatRelativeAge(value) {
   const time = Date.parse(value || "");
@@ -844,6 +904,9 @@ class HubDaemon {
           break;
         case "rename_chat":
           result = this.renameChat(params.chatId, params.title);
+          break;
+        case "chat_preview":
+          result = this.chatPreview(params.chatId);
           break;
         case "shutdown":
           result = { ok: true };
@@ -1741,6 +1804,25 @@ class HubDaemon {
     this.clearTmuxWindowForChat(chatId);
 
     return { ok: true, providerSupported, providerDeleted };
+  }
+
+  // Transcript tail for the picker preview pane. Works for live chats (in-
+  // memory history) and saved ones (registry history) alike.
+  chatPreview(chatId) {
+    const chat = this.chats.get(chatId);
+    const record = this.registry.get(chatId);
+    if (!chat && !record) throw new Error(`Unknown chat: ${chatId}`);
+
+    const events = chat?.history || record?.history || [];
+    return {
+      chatId,
+      title: cleanInline(chat?.title || record?.title || ""),
+      provider: chat?.provider || record?.provider,
+      active: Boolean(chat),
+      status: chat ? chat.status : "saved",
+      updatedAt: chat?.updatedAt || record?.updatedAt || null,
+      events: events.slice(-160),
+    };
   }
 
   // A window that displayed a deleted chat keeps stale metadata; clear it so
@@ -2885,6 +2967,11 @@ class PopupUi {
           }
           return this.buildMenuPickerItems(await this.buildMenu());
         },
+        onPreview: async (entry) => {
+          const chatId = entry.value?.chatId;
+          if (!chatId) return null;
+          return this.hub.call("chat_preview", { chatId });
+        },
         onEvent: (message, controls) => {
           if (message.type !== "chat_state" && message.type !== "chat_event") return;
           scheduleRefresh(controls);
@@ -3094,6 +3181,8 @@ class PopupUi {
       const groupA = `${a.projectName}\0${a.provider}`;
       const groupB = `${b.projectName}\0${b.provider}`;
       if (groupA !== groupB) return groupA.localeCompare(groupB);
+      const rank = chatAttentionRank(a) - chatAttentionRank(b);
+      if (rank !== 0) return rank;
       return String(b.updatedAt).localeCompare(String(a.updatedAt));
     });
   }
@@ -4175,6 +4264,11 @@ class PopupUi {
           this.notify(`acp-hub: delete failed: ${error.message || String(error)}`);
         }
         return this.buildChatsPickerItems();
+      },
+      onPreview: async (entry) => {
+        const chatId = entry.value?.chatId;
+        if (!chatId) return null;
+        return this.hub.call("chat_preview", { chatId });
       },
     });
 
@@ -5670,10 +5764,50 @@ class PopupUi {
         renaming: null,
         renameText: "",
         confirmDelete: null,
+        previewEnabled: Boolean(config.onPreview),
+        previewKey: null,
+        previewData: null,
         previousRawMode: process.stdin.isRaw,
       };
 
       const visible = () => pickerFilterEntries(state.items, state.query);
+
+      // Preview pane: fetch the transcript tail for the selected chat, debounced
+      // so arrow-key travel doesn't hammer the daemon. Entries are cached with a
+      // short TTL to stay fresh while chats stream.
+      const previewCache = new Map();
+      let previewTimer = null;
+      const syncPreview = (entries) => {
+        if (!config.onPreview) return;
+        const entry = entries[state.index];
+        const key = entry && !entry.disabled ? (entry.value?.chatId ?? null) : null;
+        const cached = key ? previewCache.get(key) : null;
+        const fresh = cached && Date.now() - cached.at < 3000;
+        if (key === state.previewKey && (fresh || !key)) return;
+
+        state.previewKey = key;
+        state.previewData = cached?.data ?? null;
+        if (previewTimer) {
+          clearTimeout(previewTimer);
+          previewTimer = null;
+        }
+        if (!key || fresh) return;
+
+        previewTimer = setTimeout(() => {
+          previewTimer = null;
+          Promise.resolve(config.onPreview(entry))
+            .then((data) => {
+              if (state.done) return;
+              previewCache.set(key, { data: data || { events: [] }, at: Date.now() });
+              if (state.previewKey === key) {
+                state.previewData = data || { events: [] };
+                repaint();
+              }
+            })
+            .catch(() => {});
+        }, 80);
+        previewTimer.unref?.();
+      };
 
       const ensureSelection = (entries, preferValue = null) => {
         if (preferValue !== null) {
@@ -5690,7 +5824,11 @@ class PopupUi {
           current !== -1 ? current : pickerNextIndex(entries, state.index, 0);
       };
 
-      const repaint = () => this.paintPicker(state, visible());
+      const repaint = () => {
+        const entries = visible();
+        syncPreview(entries);
+        this.paintPicker(state, entries);
+      };
 
       const replaceItems = (items, keepValue = null) => {
         if (state.done) return;
@@ -5702,6 +5840,7 @@ class PopupUi {
       const finish = (value) => {
         if (state.done) return;
         state.done = true;
+        if (previewTimer) clearTimeout(previewTimer);
         process.stdin.off("keypress", onKeypress);
         if (typeof process.stdin.setRawMode === "function") {
           process.stdin.setRawMode(Boolean(state.previousRawMode));
@@ -5908,6 +6047,16 @@ class PopupUi {
       if (content) painter.text(fitAnsiLine(content, width)).text(colors.reset || "");
     };
 
+    // Two-column layout: list left, transcript preview right, when a preview
+    // provider is wired and the popup is wide enough to be useful.
+    const previewActive = state.previewEnabled && width >= 96;
+    const listWidth = previewActive ? Math.min(64, Math.floor(width * 0.45)) : width;
+    const previewWidth = previewActive ? width - listWidth - 3 : 0;
+    const previewLines = previewActive
+      ? formatChatPreview(state.previewData?.events, previewWidth, capacity)
+      : [];
+    const previewPending = previewActive && state.previewKey && !state.previewData;
+
     writeRow(0, `${c("bold", state.title)}  ${counter}`);
     writeRow(1, `${c("cyan", "❯")} ${queryText}`);
     writeRow(2, c("dim", "─".repeat(Math.min(width, 96))));
@@ -5926,6 +6075,12 @@ class PopupUi {
         }
       } else if (slot === 0 && !entries.length) {
         content = c("dim", `  ${state.emptyText}`);
+      }
+
+      if (previewActive) {
+        const left = padAnsiToWidth(fitAnsiLine(content, listWidth), listWidth);
+        const right = previewLines[slot] ?? (slot === 0 && previewPending ? c("dim", "…") : "");
+        content = `${left} ${c("dim", "│")} ${right}`;
       }
       writeRow(3 + slot, content);
     }
@@ -10395,10 +10550,19 @@ async function runRenderMarkdown() {
   process.stdout.write(ui.renderMarkdown(input));
 }
 
+// Attention first: chats waiting on the user (permission/auth) or broken
+// float above other live chats, which float above saved ones.
+function chatAttentionRank(chat) {
+  if (!chat.active) return 2;
+  if (["permission", "auth", "error"].includes(chat.status)) return 0;
+  return 1;
+}
+
 function orderProjectChats(chats) {
   return [...chats].sort((a, b) => {
     if (a.provider !== b.provider) return a.provider.localeCompare(b.provider);
-    if (a.active !== b.active) return a.active ? -1 : 1;
+    const rank = chatAttentionRank(a) - chatAttentionRank(b);
+    if (rank !== 0) return rank;
     return String(b.updatedAt).localeCompare(String(a.updatedAt));
   });
 }
@@ -10799,4 +10963,5 @@ export {
   pickerFilterEntries,
   pickerNextIndex,
   formatRelativeAge,
+  formatChatPreview,
 };
