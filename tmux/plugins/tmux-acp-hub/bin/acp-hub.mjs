@@ -2782,8 +2782,11 @@ class PopupUi {
       }
 
       if (!selection) {
+        // Esc/Ctrl+C: minimize the popup but keep this menu process alive so
+        // the next prefix+M reattaches instantly (killing it raced the reopen
+        // against a dying blank pane).
         this.closePopupClient();
-        return "exit";
+        continue;
       }
 
       try {
@@ -2882,11 +2885,13 @@ class PopupUi {
     const remote = chats.filter((chat) => chat.cwd !== this.cwd);
 
     const chatEntry = (chat) => {
-      const stored = chat.active ? "" : c("dim", " · saved");
       const title = truncateText(cleanInline(chat.title || chat.id), 48);
       const meta = [chat.mode, chatConfigLabel(chat)].filter(Boolean).join(" · ");
+      // Saved is the default state of every stored chat; showing it on each
+      // row is noise. Status appears only for live chats.
+      const status = chat.active ? `  ${statusIndicator(chat.status)}` : "";
       return {
-        label: `${coloredProviderIcon(chat)} ${c("bold", title)}${stored}  ${statusIndicator(chat.status)}${
+        label: `${coloredProviderIcon(chat)} ${c("bold", title)}${status}${
           meta ? `  ${c("dim", meta)}` : ""
         }`,
         searchText: [
@@ -3113,14 +3118,13 @@ class PopupUi {
       this.logLine(c("bold", group));
 
       for (const chat of groupChats) {
-        const stored = chat.active ? "" : c("dim", " · stored");
+        const status = chat.active ? `  ${statusIndicator(chat.status)}` : "";
         const title = truncateText(cleanInline(chat.title || chat.id), 60);
         const meta = [chat.mode, chatConfigLabel(chat)].filter(Boolean).join(" · ");
         this.logLine(
-          `  ${c("dim", `c${index}`)}  ${statusIndicator(chat.status)}  ${coloredProviderLabel(chat)}  ${c(
-            "bold",
-            title,
-          )}${stored}${meta ? `  ${c("dim", meta)}` : ""}`,
+          `  ${c("dim", `c${index}`)}  ${coloredProviderIcon(chat)} ${c("bold", title)}${status}${
+            meta ? `  ${c("dim", meta)}` : ""
+          }`,
         );
         index += 1;
       }
@@ -4095,11 +4099,11 @@ class PopupUi {
       }
 
       const isCurrent = chat.id === this.currentChat?.id;
-      const stored = chat.active ? "" : c("dim", " · saved");
       const title = truncateText(cleanInline(chat.title || chat.id), 44);
       const meta = [chat.mode, chatConfigLabel(chat)].filter(Boolean).join(" · ");
+      const status = chat.active ? `  ${statusIndicator(chat.status)}` : "";
       items.push({
-        label: `${coloredProviderIcon(chat)} ${c("bold", title)}${stored}  ${statusIndicator(chat.status)}${
+        label: `${coloredProviderIcon(chat)} ${c("bold", title)}${status}${
           meta ? `  ${c("dim", meta)}` : ""
         }`,
         searchText: [chat.provider, chat.projectName, chat.title, chat.status, chat.cwd]
@@ -4292,12 +4296,12 @@ class PopupUi {
         currentGroup = group;
       }
 
-      const active = chat.active ? "live" : "stored";
+      const status = chat.active ? ` · ${chat.status}` : "";
       const title = truncateText(cleanInline(chat.title || chat.id), 46);
       const session = shortSession(chat.sessionId);
       const config = chatConfigLabel(chat);
       items.push({
-        label: `${providerIconFor(chat.provider, chat)} ${title} · ${chat.status}/${active}${config ? ` · ${config}` : ""}${session ? ` ${session}` : ""}`,
+        label: `${providerIconFor(chat.provider, chat)} ${title}${status}${config ? ` · ${config}` : ""}${session ? ` ${session}` : ""}`,
         command: tmuxRunWorkspace(chat.cwd, context, chat.provider, chat.id),
       });
     }
@@ -9546,10 +9550,10 @@ async function runTmuxMenu(args) {
   if (chats.length) {
     sep();
     for (const chat of orderProjectChats(chats)) {
-      const active = chat.active ? "live" : "saved";
+      const status = chat.active ? ` · ${chat.status}` : "";
       const title = truncateText(chat.title || chat.id, 42);
       add(
-        `${providerIconFor(chat.provider, chat)} ${title} · ${chat.status}/${active}`,
+        `${providerIconFor(chat.provider, chat)} ${title}${status}`,
         "",
         tmuxRunWorkspace(cwd, context, chat.provider, chat.id),
       );
@@ -9595,9 +9599,9 @@ async function runTmuxToggleMenu(args) {
     .filter((chat) => chat.cwd === cwd)
     .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
   for (const chat of localChats.slice(0, 4)) {
-    const status = chat.active ? chat.status || "idle" : "saved";
+    const status = chat.active ? ` · ${chat.status || "idle"}` : "";
     items.push({
-      label: `${providerIconFor(chat.provider, chat)} ${truncateText(cleanInline(chat.title || chat.id), 32)} · ${status}`,
+      label: `${providerIconFor(chat.provider, chat)} ${truncateText(cleanInline(chat.title || chat.id), 32)}${status}`,
       key: "",
       command: tmuxRunWorkspace(cwd, context, chat.provider, chat.id, "open"),
     });
@@ -9623,9 +9627,9 @@ async function runTmuxToggleMenu(args) {
   if (remoteChats.length) {
     items.push({ separator: true });
     for (const chat of remoteChats) {
-      const status = chat.active ? chat.status || "idle" : "saved";
+      const status = chat.active ? ` · ${chat.status || "idle"}` : "";
       items.push({
-        label: `${providerIconFor(chat.provider, chat)} ${truncateText(cleanInline(chat.title || chat.id), 28)} · ${chat.projectName} · ${status}`,
+        label: `${providerIconFor(chat.provider, chat)} ${truncateText(cleanInline(chat.title || chat.id), 28)} · ${chat.projectName}${status}`,
         key: "",
         command: tmuxRunWorkspace(chat.cwd, context, chat.provider, chat.id, "open"),
       });
