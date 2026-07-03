@@ -176,6 +176,27 @@ assert.equal(pickerNextIndex(entries, 1, 10), 5, "large jumps clamp at the last 
 
   assert.deepEqual(formatChatPreview(null, 40, 10), []);
   assert.deepEqual(formatChatPreview([], 4, 10), []);
+
+  // Markdown renderer: agent paragraphs go through it; box-drawing rows
+  // (tables) are clipped to the pane width instead of soft-wrapped.
+  const render = (text) =>
+    text
+      .split("\n")
+      .map((line) => (line.startsWith("|") ? `│ ${line.replace(/\|/g, "").trim()} │ ${"x".repeat(40)}` : line))
+      .join("\n");
+  const rendered = formatChatPreview(
+    [{ type: "agent_chunk", text: "| head |\n| data |\nplain paragraph that is long enough to wrap around" }],
+    24,
+    20,
+    render,
+  ).map(strip);
+  const tableRows = rendered.filter((line) => line.includes("│"));
+  assert.equal(tableRows.length, 2, "table rows stay one line each");
+  assert.ok(tableRows.every((line) => line.length <= 24), "table rows clipped to width");
+  assert.ok(
+    rendered.filter((line) => line.includes("wrap") || line.includes("plain")).length >= 2,
+    "plain paragraphs still wrap",
+  );
 }
 
 console.log("picker test passed");

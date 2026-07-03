@@ -96,10 +96,11 @@ function coloredProviderIcon(chat) {
   return accent ? `${accent}${icon}${colors.reset || ""}` : icon;
 }
 
-// Render a transcript tail into plain wrapped lines for the picker preview
-// pane. Streaming chunks are coalesced into paragraphs; reasoning, tool
-// updates, and adapter logs are noise at this zoom level and are skipped.
-function formatChatPreview(events, width, maxLines) {
+// Render a transcript tail into wrapped lines for the picker preview pane.
+// Streaming chunks are coalesced and, when a markdown renderer is provided,
+// formatted like the chat view (tables, code fences, headings); reasoning,
+// tool updates, and adapter logs are noise at this zoom level and are skipped.
+function formatChatPreview(events, width, maxLines, renderMarkdown = null) {
   if (!Array.isArray(events) || width < 8 || maxLines < 1) return [];
 
   const out = [];
@@ -114,10 +115,28 @@ function formatChatPreview(events, width, maxLines) {
       for (const line of wrapAnsiLine(paragraph, width)) push(line);
     }
   };
+  // Table and box-drawing rows lose their alignment when soft-wrapped; clip
+  // them to the pane instead. Everything else wraps like the transcript.
+  const pushRendered = (rendered) => {
+    for (const line of String(rendered || "").split("\n")) {
+      if (!line.trim()) {
+        if (out.length && out[out.length - 1] !== "") push("");
+        continue;
+      }
+      if (/[│┃┼├┤┌┐└┘─╭╮╰╯]/.test(stripAnsi(line))) {
+        push(truncateAnsiToWidth(line, width));
+      } else {
+        for (const wrapped of wrapAnsiLine(line, width)) push(wrapped);
+      }
+    }
+  };
 
   let agentBuffer = "";
   const flushAgent = () => {
-    if (agentBuffer.trim()) pushWrapped(agentBuffer);
+    if (agentBuffer.trim()) {
+      if (renderMarkdown) pushRendered(renderMarkdown(agentBuffer));
+      else pushWrapped(agentBuffer);
+    }
     agentBuffer = "";
   };
 
@@ -6053,7 +6072,9 @@ class PopupUi {
     const listWidth = previewActive ? Math.min(64, Math.floor(width * 0.45)) : width;
     const previewWidth = previewActive ? width - listWidth - 3 : 0;
     const previewLines = previewActive
-      ? formatChatPreview(state.previewData?.events, previewWidth, capacity)
+      ? formatChatPreview(state.previewData?.events, previewWidth, capacity, (text) =>
+          this.renderMarkdownDetached(text),
+        )
       : [];
     const previewPending = previewActive && state.previewKey && !state.previewData;
 
@@ -7033,6 +7054,19 @@ class PopupUi {
 
     const rendered = output.join("\n");
     return `${rendered}${hasTrailingNewline ? "\n" : ""}`;
+  }
+
+  // renderMarkdown for text outside the transcript stream (picker preview):
+  // the fence flag is streaming state shared with the live chunk machine, so
+  // it must survive this call untouched.
+  renderMarkdownDetached(text) {
+    const savedFence = this.markdownFence;
+    this.markdownFence = false;
+    try {
+      return this.renderMarkdown(text);
+    } finally {
+      this.markdownFence = savedFence;
+    }
   }
 
   renderMarkdownLine(line) {
