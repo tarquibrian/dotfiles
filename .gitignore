@@ -3,10 +3,8 @@ configstore/
 github-copilot/
 iterm2/
 
-# Tmux
+# Tmux plugins are managed as their own repos (TPM / standalone), not tracked here
 tmux/plugins/*
-!tmux/plugins/tmux-vanzi-hub/
-!tmux/plugins/tmux-vanzi-hub/**
 
 # OpenCode local/runtime (do not commit)
 opencode/node_modules/
