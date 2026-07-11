@@ -1,6 +1,10 @@
 return {
   "saghen/blink.cmp",
+  version = "*",
   opts = {
+    fuzzy = {
+      implementation = "prefer_rust",
+    },
     sources = {
       default = { "lsp", "path", "buffer", "snippets" },
     },
