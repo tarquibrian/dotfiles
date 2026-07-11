@@ -1,0 +1,81 @@
+// Zed settings
+//
+// For information on how to configure Zed, see the Zed
+// documentation: https://zed.dev/docs/configuring-zed
+//
+// To see all of Zed's default settings without changing your
+// custom settings, run `zed: open default settings` from the
+// command palette (cmd-shift-p / ctrl-shift-p)
+{
+  "agent_ui_font_size": 15.0,
+  "agent_buffer_font_size": 15.0,
+  "terminal": {
+    "font_size": 15.0
+  },
+  "project_panel": {
+    "dock": "right"
+  },
+  "outline_panel": {
+    "dock": "right"
+  },
+  "collaboration_panel": {
+    "dock": "right"
+  },
+  "agent": {
+    "dock": "left",
+    "favorite_models": [],
+    "model_parameters": []
+  },
+  "git_panel": {
+    "dock": "right"
+  },
+  "vim": {
+    "toggle_relative_line_numbers": true,
+    "use_smartcase_find": true,
+    "gdefault": true
+  },
+  "vim_mode": true,
+  "agent_servers": {
+    "gemini": {
+      "default_model": "gemini-3.1-pro-preview",
+      "default_mode": "plan",
+      "type": "registry"
+    },
+    "opencode": {
+      "default_config_options": {
+        "mode": "plan",
+        "model": "opencode/minimax-m3-free"
+      },
+      "type": "registry"
+    },
+    "kilo": {
+      "type": "registry"
+    },
+    "claude-acp": {
+      "default_config_options": {
+        "mode": "bypassPermissions",
+        "effort": "high",
+        "model": "default"
+      },
+      "type": "registry"
+    },
+    "codex-acp": {
+      "default_config_options": {
+        "mode": "full-access",
+        "model": "gpt-5.5",
+        "reasoning_effort": "high"
+      },
+      "type": "registry"
+    },
+    "cline": {
+      "type": "registry"
+    }
+  },
+  "ui_font_size": 15.0,
+  "buffer_font_size": 14.0,
+  "theme": {
+    "mode": "system",
+    "light": "Ayu Light",
+    "dark": "One Dark Pro",
+  },
+}
