@@ -13,12 +13,8 @@ opencode/package.json
 opencode/package-lock.json
 opencode/bun.lock
 
-# Avante local state
-avante.nvim/
-
 # Lazygit
 lazygit/state.yml
-nvim/lazy-lock.json
 nvim/lazyvim.json
 
 # App runtime/state, not config
