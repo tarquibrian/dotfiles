@@ -20,3 +20,10 @@ avante.nvim/
 lazygit/state.yml
 nvim/lazy-lock.json
 nvim/lazyvim.json
+
+# App runtime/state, not config
+.antigravitycli/
+cagent/
+raycast/
+vercel-plugin/
+zed/prompts/
