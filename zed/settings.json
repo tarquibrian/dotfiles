@@ -54,8 +54,8 @@
     "claude-acp": {
       "default_config_options": {
         "mode": "bypassPermissions",
-        "effort": "high",
-        "model": "default"
+        "effort": "low",
+        "model": "opus"
       },
       "type": "registry"
     },
